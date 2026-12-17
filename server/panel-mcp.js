@@ -5,8 +5,8 @@
 // user's choice of which of those to turn on. Nothing here ever hands a url,
 // header, env or command to the panel -- `list()` carries names and flags only.
 
-import { readFileSync, writeFileSync, chmodSync, mkdirSync, existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, writeFileSync, chmodSync, mkdirSync, existsSync, watch } from "node:fs";
+import { dirname, basename } from "node:path";
 
 // A server name becomes the tool prefix `mcp__<name>`, so it has to be a plain
 // token. `chrome` is the key the panel's own config uses for this bridge.
@@ -49,6 +49,9 @@ function serverType(entry) {
 }
 
 const isSupported = (type) => type === "http" || type === "sse";
+
+// Names, types and support only -- never `enabled`, so ticking a box is not a "change".
+const signatureOf = (list) => JSON.stringify(list.map(({ name, type, supported }) => [name, type, supported]));
 
 export class PanelMcpStore {
   constructor({ claudeJsonPath, enabledPath, bridgePort, log } = {}) {
@@ -135,6 +138,74 @@ export class PanelMcpStore {
 
   /** Stable string over the listable set (names, types, support) -- not over `enabled`. Goes through list(), so it may prune. */
   signature() {
-    return JSON.stringify(this.list().map(({ name, type, supported }) => [name, type, supported]));
+    return signatureOf(this.list());
+  }
+
+  /**
+   * Call `onChange(list)` when the set of listable servers changes, or when a check
+   * had to prune the saved choice. Returns an idempotent close().
+   *
+   * The parent DIRECTORY is watched, not the file: the Claude CLI rewrites claude.json
+   * by atomic rename, which orphans a watch on the old inode. The file also changes
+   * constantly for unrelated reasons (history, counters), hence the signature compare.
+   * An unreadable claude.json (mid-write, broken) is "no change": the previous signature
+   * stays, nothing fires, and list() already refuses to prune on it.
+   */
+  watch(onChange, { debounceMs = 500 } = {}) {
+    const dir = dirname(this.claudeJsonPath);
+    const base = basename(this.claudeJsonPath);
+    let lastSig = null;
+    let timer = null;
+    let closed = false;
+    let watcher = null;
+
+    const readable = () => readClaudeMcpServers(this.claudeJsonPath) !== null;
+    const check = () => {
+      timer = null;
+      if (closed || !readable()) return;
+      try {
+        const before = this.#readEnabledRaw();
+        const list = this.list();
+        const pruned = this.#readEnabledRaw() !== before;
+        const sig = signatureOf(list);
+        if (sig === lastSig && !pruned) return;
+        lastSig = sig;
+        onChange(list);
+      } catch (e) {
+        this.log(`panel-mcp: watch check failed: ${e.message}`);
+      }
+    };
+
+    try {
+      if (readable()) lastSig = this.signature();
+      watcher = watch(dir, { persistent: false }, (_event, filename) => {
+        // Some platforms report no filename; recheck then, the signature compare is cheap.
+        if (closed || (filename && String(filename) !== base)) return;
+        clearTimeout(timer);
+        timer = setTimeout(check, debounceMs);
+        timer.unref();
+      });
+      watcher.on("error", (e) => this.log(`panel-mcp: watcher error: ${e.message}`));
+      watcher.unref?.();
+    } catch (e) {
+      this.log(`panel-mcp: could not watch ${dir}: ${e.message}`);
+      return () => {};
+    }
+
+    return () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      timer = null;
+      watcher?.close();
+    };
+  }
+
+  #readEnabledRaw() {
+    try {
+      return readFileSync(this.enabledPath, "utf8");
+    } catch {
+      return null;
+    }
   }
 }

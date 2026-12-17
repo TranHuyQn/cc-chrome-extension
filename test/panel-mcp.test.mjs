@@ -6,7 +6,7 @@
 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, renameSync } from "node:fs";
 import { PanelMcpStore, readClaudeMcpServers, isSelfUrl } from "../server/panel-mcp.js";
 
 let failures = 0;
@@ -36,6 +36,21 @@ const fixture = () => ({
 });
 const writeFixture = (obj) => writeFileSync(claudeJsonPath, typeof obj === "string" ? obj : JSON.stringify(obj));
 const readEnabled = () => JSON.parse(readFileSync(enabledPath, "utf8"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The CLI's way of writing claude.json: temp file + rename, which replaces the inode.
+const atomicWrite = (obj) => {
+  const tmp = `${claudeJsonPath}.tmp-${process.pid}`;
+  writeFileSync(tmp, typeof obj === "string" ? obj : JSON.stringify(obj));
+  renameSync(tmp, claudeJsonPath);
+};
+async function waitUntil(cond, ms = 2000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (cond()) return true;
+    await sleep(20);
+  }
+  return cond();
+}
 const makeStore = () => new PanelMcpStore({ claudeJsonPath, enabledPath, bridgePort: PORT });
 
 try {
@@ -170,6 +185,83 @@ try {
   check("broken enabled file: nothing enabled", store.list().every((s) => s.enabled === false));
   rmSync(enabledPath);
   check("missing enabled file: nothing enabled", store.list().every((s) => s.enabled === false));
+
+  // ---- watch ---------------------------------------------------------------
+  {
+    const wstore = makeStore();
+    writeFixture(fixture());
+    wstore.setEnabled([]);
+    const calls = [];
+    const close = wstore.watch((list) => calls.push(list), { debounceMs: 50 });
+    await sleep(100); // let the watcher settle before the first change
+
+    const withJira2 = fixture();
+    withJira2.mcpServers.jira2 = { type: "http", url: "https://example.com/jira2" };
+    atomicWrite(withJira2);
+    check("watch: atomic rename adding a server fires onChange", await waitUntil(() => calls.length === 1));
+    check("watch: the list carries the new server", calls[0]?.some((s) => s.name === "jira2"));
+    await sleep(300);
+    check("watch: fired exactly once", calls.length === 1, `calls=${calls.length}`);
+
+    const bumped = structuredClone(withJira2);
+    bumped.numStartups = 99;
+    atomicWrite(bumped);
+    await sleep(500);
+    check("watch: unrelated field change (atomic rename) does not fire", calls.length === 1, `calls=${calls.length}`);
+
+    // A tick (enabled changes, listable set does not) is not a change either.
+    wstore.setEnabled(["github"]);
+    atomicWrite({ ...bumped, numStartups: 100 });
+    await sleep(400);
+    check("watch: enabling a server alone does not fire", calls.length === 1, `calls=${calls.length}`);
+
+    const without = structuredClone(bumped);
+    delete without.mcpServers.github;
+    atomicWrite(without);
+    check("watch: removing an enabled server fires onChange", await waitUntil(() => calls.length === 2));
+    check("watch: removed server is gone from the list and the enabled file is pruned",
+      !calls[1]?.some((s) => s.name === "github") && same(readEnabled(), { enabled: [] }));
+
+    // Unreadable claude.json: no fire, no prune, signature kept.
+    wstore.setEnabled(["atlassian"]);
+    const savedEnabled = readFileSync(enabledPath, "utf8");
+    atomicWrite("{ broken");
+    await sleep(400);
+    check("watch: broken claude.json does not fire", calls.length === 2, `calls=${calls.length}`);
+    check("watch: broken claude.json leaves the enabled file alone", readFileSync(enabledPath, "utf8") === savedEnabled);
+    atomicWrite(without);
+    await sleep(400);
+    check("watch: same servers after recovery still do not fire", calls.length === 2, `calls=${calls.length}`);
+    check("watch: recovery keeps the choice", readFileSync(enabledPath, "utf8") === savedEnabled);
+
+    close();
+    close(); // idempotent
+    const withJira3 = structuredClone(without);
+    withJira3.mcpServers.jira3 = { type: "http", url: "https://example.com/jira3" };
+    atomicWrite(withJira3);
+    await sleep(400);
+    check("watch: close() stops further callbacks", calls.length === 2, `calls=${calls.length}`);
+
+    // close() also cancels a debounce that is already pending.
+    const pending = [];
+    const close2 = wstore.watch((l) => pending.push(l), { debounceMs: 200 });
+    await sleep(100);
+    atomicWrite(fixture());
+    await sleep(60);
+    close2();
+    await sleep(400);
+    check("watch: close() clears a pending debounce", pending.length === 0, `calls=${pending.length}`);
+
+    // A directory that cannot be watched is logged, not thrown.
+    const logs = [];
+    const bad = new PanelMcpStore({ claudeJsonPath: join(dir, "no-such-dir", ".claude.json"), enabledPath, bridgePort: PORT, log: (m) => logs.push(m) });
+    let closeBad;
+    let threw = false;
+    try { closeBad = bad.watch(() => {}); } catch { threw = true; }
+    check("watch: unwatchable directory does not throw", !threw && typeof closeBad === "function");
+    check("watch: unwatchable directory is logged", logs.length === 1, `logs=${JSON.stringify(logs)}`);
+    closeBad?.();
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
