@@ -200,6 +200,8 @@ export class AgentSession {
     // Names of the extra servers this turn was started with (set by
     // buildArgs()), so the `init` line can be checked against what was asked.
     this.turnMcpNames = [];
+    // `mcp_status` goes out at most once per turn; send() resets it.
+    this.mcpStatusSent = false;
     this.claudeBin = claudeBin;
     this.userSettingsPath = userSettingsPath;
     this.claudeArgsPrefix = claudeArgsPrefix;
@@ -330,7 +332,7 @@ export class AgentSession {
   // path stays fixed so dispose() can delete it and a turn already running is
   // never affected by a later rewrite. `extra` lets buildArgs() pass in the one
   // snapshot it also uses for --allowedTools.
-  mcpConfigPath(extra = this.extraMcpServers()) {
+  mcpConfigPath(extra = this.snapshotExtraServers()) {
     const file = join(this.cwd, `.mcp-config-${this.sessionId || "panel"}.json`);
     writeFileSync(
       file,
@@ -375,11 +377,33 @@ export class AgentSession {
     return file;
   }
 
+  // The extra-servers function is someone else's code and its result ends up in
+  // a CLI flag, so it is treated as untrusted input: a throw costs the turn its
+  // extra servers (chrome still works) rather than the turn itself, and any key
+  // that is not a plain MCP name -- or is `chrome` -- is dropped, which also
+  // keeps a "," from splitting --allowedTools into extra entries.
+  snapshotExtraServers() {
+    let raw;
+    try {
+      raw = this.extraMcpServers();
+    } catch (e) {
+      this.log("[claude] extraMcpServers() threw, running without extra servers:", e?.message || e);
+      return {};
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [name, entry] of Object.entries(raw)) {
+      if (name === "chrome" || !/^[A-Za-z0-9_-]+$/.test(name)) continue;
+      out[name] = entry;
+    }
+    return out;
+  }
+
   buildArgs() {
     // One snapshot per turn, shared by the config file, --allowedTools and
     // turnMcpNames, so the three can never disagree.
-    const extra = this.extraMcpServers() || {};
-    this.turnMcpNames = Object.keys(extra).filter((name) => name !== "chrome").sort();
+    const extra = this.snapshotExtraServers();
+    this.turnMcpNames = Object.keys(extra).sort();
     const allowedTools = [this.allowedTools, ...this.turnMcpNames.map((n) => `mcp__${n}`)].join(",");
     const args = [
       ...this.claudeArgsPrefix,

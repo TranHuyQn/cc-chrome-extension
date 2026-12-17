@@ -946,6 +946,87 @@ const initLine = {
   session.dispose();
 }
 
+{
+  const logged = [];
+  const { session } = extraSession(() => { throw new Error("store exploded"); });
+  session.log = (...a) => logged.push(a.join(" "));
+  let args = null;
+  let threw = false;
+  try { args = session.buildArgs(); } catch { threw = true; }
+  const cfg = threw ? null : JSON.parse(readFileSync(session._mcpConfigPath, "utf8"));
+  check("a throwing extraMcpServers() does not break buildArgs()", !threw);
+  check("...the turn runs with chrome only",
+    !threw && args[args.indexOf("--allowedTools") + 1] === "mcp__chrome" &&
+    JSON.stringify(Object.keys(cfg.mcpServers)) === '["chrome"]' && session.turnMcpNames.length === 0);
+  check("...and the failure is logged", logged.some((l) => l.includes("store exploded")), JSON.stringify(logged));
+  session.dispose();
+}
+
+{
+  const { session } = extraSession(() => ({
+    "evil,Bash": { type: "http", url: "https://e1" },
+    "sp ace": { type: "http", url: "https://e2" },
+    "": { type: "http", url: "https://e3" },
+    good_1: { type: "http", url: "https://ok" },
+  }));
+  const args = session.buildArgs();
+  const cfg = JSON.parse(readFileSync(session._mcpConfigPath, "utf8"));
+  check("a key with a comma never reaches --allowedTools",
+    args[args.indexOf("--allowedTools") + 1] === "mcp__chrome,mcp__good_1",
+    args[args.indexOf("--allowedTools") + 1]);
+  check("badly named keys are dropped from the config file too",
+    JSON.stringify(Object.keys(cfg.mcpServers).sort()) === '["chrome","good_1"]',
+    JSON.stringify(Object.keys(cfg.mcpServers)));
+  check("turnMcpNames holds only valid names", JSON.stringify(session.turnMcpNames) === '["good_1"]');
+  session.dispose();
+}
+
+for (const [label, value] of [["null", null], ["an array", [{ name: "x" }]], ["a string", "github"]]) {
+  const { session } = extraSession(() => value);
+  const args = session.buildArgs();
+  check(`extraMcpServers() returning ${label} is treated as no extra servers`,
+    args[args.indexOf("--allowedTools") + 1] === "mcp__chrome" && session.turnMcpNames.length === 0);
+  session.dispose();
+}
+
+{
+  const { session, events } = extraSession(() => ({}), 3);
+  session.turnMcpNames = ["nexlev"];
+  session.translate(initLine);
+  session.translate(initLine);
+  check("mcp_status goes out once per turn even if init repeats",
+    events.filter((e) => e.type === "mcp_status").length === 1, JSON.stringify(events));
+  session.dispose();
+}
+
+// Two real turns through the fake claude: send() must re-arm the once-per-turn
+// latch, so each turn reports its own missing server.
+{
+  const events = [];
+  const session = new AgentSession({
+    sessionId: "bbbbbbbb-2222-3333-4444-555555555555",
+    mcpUrl: "http://127.0.0.1:8787/mcp?panel=test",
+    token: "T",
+    allowedTools: "mcp__chrome",
+    cwd: workdir,
+    protocol: 3,
+    extraMcpServers: () => ({ ghost: { type: "http", url: "https://g" } }),
+    claudeBin: process.execPath,
+    claudeArgsPrefix: [fakeClaude],
+    env: { CC_FAKE_FIXTURE: fixture },
+    onEvent: (e) => events.push(e),
+    log: () => {},
+  });
+  for (const turn of [1, 2]) {
+    session.send(`turn ${turn}`);
+    for (let i = 0; i < 100 && events.filter((e) => e.type === "turn_end").length < turn; i++) await sleep(50);
+  }
+  check("each real turn emits its own mcp_status (send() re-arms the latch)",
+    events.filter((e) => e.type === "mcp_status").length === 2,
+    JSON.stringify(events.map((e) => e.type)));
+  session.dispose();
+}
+
 rmSync(workdir, { recursive: true, force: true });
 console.log(`\n${failures === 0 ? "ALL TESTS PASSED" : `${failures} TEST(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);
