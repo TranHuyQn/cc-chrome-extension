@@ -82,6 +82,10 @@ function makeElement(tagName) {
     },
     remove() {},
     select() {},
+    // Descendant test, as the real Node.contains: true for the node itself.
+    contains(other) {
+      return other === this || descendants(this).includes(other);
+    },
     setAttribute(name, value) {
       this.attrs[name] = String(value);
     },
@@ -119,8 +123,13 @@ function plainText(node) {
 }
 
 const byId = new Map();
-const storage = {};
+// A stored URL WITH a token, so connect() really builds a socket: without one
+// the panel refuses to dial at all and nothing could ever be sent.
+const storage = { wsUrl: "ws://127.0.0.1:23949/ws?token=testtoken" };
 const sockets = [];
+// Every frame the panel put on the wire, parsed.
+const sent = [];
+const docListeners = {};
 const frames = new Map();
 let frameId = 0;
 function flushFrames() {
@@ -131,6 +140,7 @@ function flushFrames() {
 
 const sandbox = {
   console,
+  URL,
   setTimeout,
   clearTimeout,
   setInterval,
@@ -156,7 +166,9 @@ const sandbox = {
       if (!byId.has(id)) byId.set(id, makeElement("div"));
       return byId.get(id);
     },
-    addEventListener() {},
+    addEventListener(type, fn) {
+      (docListeners[type] = docListeners[type] || []).push(fn);
+    },
     body: makeElement("body"),
     // Prism's core sniffs for its own <script> tag at load even in manual mode.
     readyState: "complete",
@@ -174,7 +186,13 @@ const sandbox = {
   chrome: {
     storage: {
       local: {
-        get: async (keys) => (keys === null ? { ...storage } : { [keys]: storage[keys] }),
+        // The panel's own loadState() passes an object of defaults, which the real
+        // API fills in from storage.
+        get: async (keys) => {
+          if (keys === null) return { ...storage };
+          if (typeof keys === "object") return { ...keys, ...storage };
+          return { [keys]: storage[keys] };
+        },
         set: async (obj) => Object.assign(storage, obj),
         remove: async () => {},
       },
@@ -186,12 +204,16 @@ const sandbox = {
     runtime: { reload() {} },
   },
   WebSocket: class {
+    static CONNECTING = 0;
+    static OPEN = 1;
     constructor(url) {
       this.url = url;
       this.readyState = 0;
       sockets.push(this);
     }
-    send() {}
+    send(data) {
+      sent.push(JSON.parse(data));
+    }
     close() {}
   },
 };
@@ -349,6 +371,126 @@ sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "
 check("no features on ready -> the attach button stays hidden", pickEl.hidden === true, `hidden=${pickEl.hidden}`);
 sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images"] });
 check("features:['images'] -> the attach button appears", pickEl.hidden === false, `hidden=${pickEl.hidden}`);
+
+// --- MCP servers: button, popover, warnings --------------------------------
+//
+// Bridge protocol (server/index.js): `ready.features` carries "mcp" when the
+// bridge can list/enable servers; the panel asks with {type:"mcp_list"} and
+// changes the set with {type:"mcp_set", enabled:[...]} -- always the WHOLE list.
+
+const mcpBtn = sandbox.document.getElementById("mcp");
+const mcpMenu = sandbox.document.getElementById("mcpMenu");
+check("the panel dialled a socket with the stored token", sockets.length === 1, String(sockets.length));
+sockets[0].readyState = 1;
+
+sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images"] });
+check("no 'mcp' feature -> the MCP button stays hidden", mcpBtn.hidden === true, `hidden=${mcpBtn.hidden}`);
+
+sent.length = 0;
+sandbox.handle({ type: "hello" });
+eq("the start frame declares protocol 3", sent.find((f) => f.type === "start")?.protocol, 3);
+
+sent.length = 0;
+sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images", "mcp"] });
+check("'mcp' feature -> the MCP button appears", mcpBtn.hidden === false, `hidden=${mcpBtn.hidden}`);
+check("and ready asks for the list once, so the count is right before the popover opens",
+  sent.filter((f) => f.type === "mcp_list").length === 1, JSON.stringify(sent));
+eq("with nothing enabled yet the button says just MCP", mcpBtn.textContent, "MCP");
+
+sandbox.handle({
+  type: "mcp_servers",
+  servers: [
+    { name: "atlassian", type: "http", supported: true, enabled: true },
+    { name: "nexlev", type: "sse", supported: true, enabled: false },
+    { name: "local-db", type: "stdio", supported: false, enabled: false },
+  ],
+});
+eq("the button shows how many servers are enabled", mcpBtn.textContent, "MCP · 1");
+
+// The popover is closed until asked for.
+check("the popover starts hidden", mcpMenu.hidden === true, `hidden=${mcpMenu.hidden}`);
+sent.length = 0;
+for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
+check("clicking the button asks the bridge for a fresh list", sent.some((f) => f.type === "mcp_list"), JSON.stringify(sent));
+check("and opens the popover", mcpMenu.hidden === false, `hidden=${mcpMenu.hidden}`);
+
+const boxes = descendants(mcpMenu).filter((n) => n.tagName === "input");
+eq("one checkbox per server", boxes.length, 3);
+check("each checkbox reflects the stored state", boxes[0].checked === true && boxes[1].checked === false, JSON.stringify(boxes.map((b) => b.checked)));
+check("an unsupported (stdio) server is disabled", boxes[2].disabled === true && boxes[0].disabled === false, JSON.stringify(boxes.map((b) => b.disabled)));
+check("and says why", plainText(mcpMenu).includes("chưa hỗ trợ"), plainText(mcpMenu));
+check("every row shows the server's type", plainText(mcpMenu).includes("http") && plainText(mcpMenu).includes("sse"), plainText(mcpMenu));
+check("the footer says when a change takes effect", plainText(mcpMenu).includes("Áp dụng từ tin nhắn kế tiếp"), plainText(mcpMenu));
+
+// Ticking the second server must send BOTH names: the bridge replaces its set
+// with whatever it is told, so a delta would silently untick the first one.
+sent.length = 0;
+boxes[1].checked = true;
+for (const fn of boxes[1].listeners.change || []) fn({ target: boxes[1] });
+const setFrame = sent.find((f) => f.type === "mcp_set");
+check("ticking a box sends mcp_set with the WHOLE enabled list",
+  JSON.stringify(setFrame?.enabled?.slice().sort()) === JSON.stringify(["atlassian", "nexlev"]), JSON.stringify(sent));
+
+// The bridge's reply (or another panel's change) redraws the open popover.
+sandbox.handle({
+  type: "mcp_servers",
+  servers: [
+    { name: "atlassian", type: "http", supported: true, enabled: true },
+    { name: "nexlev", type: "sse", supported: true, enabled: true },
+  ],
+});
+eq("an mcp_servers frame updates the count", mcpBtn.textContent, "MCP · 2");
+eq("and redraws the open popover", descendants(mcpMenu).filter((n) => n.tagName === "input").length, 2);
+
+// Close on Escape and on a click outside the button + popover.
+(docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+check("Escape closes the popover", mcpMenu.hidden === true, `hidden=${mcpMenu.hidden}`);
+for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
+check("it reopens", mcpMenu.hidden === false);
+(docListeners.click || []).forEach((fn) => fn({ target: descendants(mcpMenu)[0] }));
+check("a click inside the popover leaves it open", mcpMenu.hidden === false);
+(docListeners.click || []).forEach((fn) => fn({ target: logEl }));
+check("a click outside closes it", mcpMenu.hidden === true, `hidden=${mcpMenu.hidden}`);
+
+// No servers at all.
+sandbox.handle({ type: "mcp_servers", servers: [] });
+for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
+check("an empty list explains how to add one", plainText(mcpMenu).includes("Chưa có MCP nào") && plainText(mcpMenu).includes("claude mcp add --scope user"), plainText(mcpMenu));
+eq("and the button drops back to plain MCP", mcpBtn.textContent, "MCP");
+(docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+
+// A bridge that loses the feature (reconnect to an older one) hides it again.
+sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images"] });
+check("a reconnect to a bridge without 'mcp' hides the button again", mcpBtn.hidden === true);
+
+// A server that is ticked but not connected shows why, in its popover row. Nothing
+// goes to the log: the model tells the user when a request actually needs it.
+sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images", "mcp"] });
+sandbox.handle({
+  type: "mcp_servers",
+  servers: [
+    { name: "atlassian", type: "http", supported: true, enabled: true, status: "connected" },
+    { name: "nexlev", type: "http", supported: true, enabled: true, status: "needs-auth" },
+    { name: "cold", type: "sse", supported: true, enabled: false, status: null },
+    { name: "stale", type: "sse", supported: true, enabled: false, status: "needs-auth" },
+  ],
+});
+for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
+const statusRows = descendants(mcpMenu).filter((n) => String(n.className).includes("mcp-row"));
+check("needs-auth row shows the reason", plainText(statusRows[1]).includes("⚠ cần đăng nhập"), plainText(statusRows[1]));
+check("the row's title holds the fix text",
+  statusRows[1].title === "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó", String(statusRows[1].title));
+check("a connected row shows no warning", !plainText(statusRows[0]).includes("⚠"), plainText(statusRows[0]));
+check("an unknown (null) status shows no warning", !plainText(statusRows[2]).includes("⚠"), plainText(statusRows[2]));
+check("an unticked server shows no warning even with a stale status",
+  !plainText(statusRows[3]).includes("⚠") && !statusRows[3].title, plainText(statusRows[3]));
+(docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+
+logEl.childNodes = [];
+const journalBefore = sandbox.ccJournal.entries().length;
+sandbox.handle({ type: "mcp_status", servers: [{ name: "nexlev", status: "needs-auth" }, { name: "ghost", status: "missing" }] });
+check("an mcp_status frame adds no log line", logEl.childNodes.length === 0, JSON.stringify(logEl.childNodes.map(plainText)));
+check("...and nothing is journalled", sandbox.ccJournal.entries().length === journalBefore);
 
 console.log(`\n${failures === 0 ? "ALL TESTS PASSED" : `${failures} TEST(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);

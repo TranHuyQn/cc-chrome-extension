@@ -14,6 +14,7 @@ import { spawn } from "node:child_process";
 import { writeFileSync, chmodSync, existsSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { normalizeMcpStatus } from "./panel-mcp.js";
 
 // cmd.exe quoting, kept to the one rule actually needed here: wrap in double
 // quotes, escape any double quote inside. Everything this quotes is
@@ -155,6 +156,38 @@ export function clipInput(input) {
   return { __truncated: true, __preview: json.slice(0, STEP_INPUT_MAX) };
 }
 
+const MCP_FIX_TEXT = "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó";
+
+function mcpStatusReason(status) {
+  if (status === "needs-auth") return "cần đăng nhập";
+  if (status === "pending") return "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)";
+  if (status === "missing") return "không khởi động được";
+  return `không kết nối được (${status})`;
+}
+
+// Kills `child` AND anything it started. On Windows the child is cmd.exe
+// (buildSpawn goes through a shell), so the real program is a GRANDchild and
+// child.kill() would leave it running; taskkill /T is the tree kill, /F because
+// a console app ignores the polite request. Fire-and-forget: a failure (child
+// already gone) must not throw into the caller.
+export function killProcessTree(child, signal) {
+  if (!child) return;
+  if (process.platform === "win32" && child.pid) {
+    try {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.on("error", () => {});
+      killer.unref();
+    } catch {
+      child.kill(signal);
+    }
+    return;
+  }
+  child.kill(signal);
+}
+
 export class AgentSession {
   constructor({
     sessionId,
@@ -173,6 +206,18 @@ export class AgentSession {
     // step events instead. A bridge is upgraded independently of the extension,
     // so both have to keep working.
     protocol = 1,
+    // The user's own MCP servers the panel has switched on, as raw
+    // `{ name: entry }` config. A function rather than a value so every turn
+    // sees the current list; AgentSession deliberately knows nothing about
+    // where it comes from. Entries hold secrets (headers), so they only ever
+    // go into the 0600 config file, never argv or an emitted event.
+    extraMcpServers = () => ({}),
+    // Last known connection status of an extra server (a string, or null when
+    // nobody knows), read once per turn to tell the model which of the user's
+    // servers it cannot use. `onMcpStatus` is the other direction: the `init`
+    // line of every turn reports the real status of each, back to whoever caches it.
+    mcpStatusOf = () => null,
+    onMcpStatus = () => {},
     claudeBin = "claude",
     // Overridable so a test can point at a fixture instead of whatever the
     // machine running the suite happens to have configured.
@@ -190,6 +235,14 @@ export class AgentSession {
     this.cwd = cwd;
     this.systemPrompt = systemPrompt;
     this.protocol = protocol;
+    this.extraMcpServers = extraMcpServers;
+    this.mcpStatusOf = mcpStatusOf;
+    this.onMcpStatus = onMcpStatus;
+    // Names of the extra servers this turn was started with (set by
+    // buildArgs()), so the `init` line can be checked against what was asked.
+    this.turnMcpNames = [];
+    // The init line is reported at most once per turn; send() resets it.
+    this.mcpStatusSent = false;
     this.claudeBin = claudeBin;
     this.userSettingsPath = userSettingsPath;
     this.claudeArgsPrefix = claudeArgsPrefix;
@@ -315,15 +368,19 @@ export class AgentSession {
   // other local user for the child's lifetime. A 0600 file in the session's
   // own cwd has neither problem.
   //
-  // Written once per session and reused: `claude` reads it at startup on every
-  // turn, so it has to outlive the first child.
-  mcpConfigPath() {
-    if (this._mcpConfigPath) return this._mcpConfigPath;
+  // Rewritten on every call (one per turn): the list of extra servers can
+  // change between two messages, and `claude` reads the file at startup. The
+  // path stays fixed so dispose() can delete it and a turn already running is
+  // never affected by a later rewrite. `extra` lets buildArgs() pass in the one
+  // snapshot it also uses for --allowedTools.
+  mcpConfigPath(extra = this.snapshotExtraServers()) {
     const file = join(this.cwd, `.mcp-config-${this.sessionId || "panel"}.json`);
     writeFileSync(
       file,
       JSON.stringify({
         mcpServers: {
+          ...extra,
+          // Last, so no extra entry can replace the bridge's own.
           chrome: {
             type: "http",
             url: this.mcpUrl,
@@ -361,7 +418,63 @@ export class AgentSession {
     return file;
   }
 
+  // The extra-servers function is someone else's code and its result ends up in
+  // a CLI flag, so it is treated as untrusted input: a throw costs the turn its
+  // extra servers (chrome still works) rather than the turn itself, and any key
+  // that is not a plain MCP name -- or is `chrome` -- is dropped, which also
+  // keeps a "," from splitting --allowedTools into extra entries.
+  snapshotExtraServers() {
+    let raw;
+    try {
+      raw = this.extraMcpServers();
+    } catch (e) {
+      this.log("[claude] extraMcpServers() threw, running without extra servers:", e?.message || e);
+      return {};
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [name, entry] of Object.entries(raw)) {
+      // "__" would make `mcp__a__b` ambiguous: the CLI reads it as server `a`, tool `b`.
+      if (name === "chrome" || name.includes("__") || !/^[A-Za-z0-9_-]+$/.test(name)) continue;
+      out[name] = entry;
+    }
+    return out;
+  }
+
+  // One Vietnamese paragraph for the servers this turn asked for but that the
+  // last status check found unusable ("" when there is nothing to say). The CLI
+  // in -p mode gives a needs-auth server no tools at all, so without this the
+  // model can only guess why a tool is missing. Names are already restricted to
+  // /^[A-Za-z0-9_-]+$/ and statuses to a lowercase token, so nothing a server
+  // owner controls can reach the prompt.
+  mcpStatusParagraph() {
+    const bad = [];
+    for (const name of this.turnMcpNames) {
+      let status = null;
+      try {
+        status = this.mcpStatusOf(name);
+      } catch (e) {
+        this.log("[claude] mcpStatusOf() threw:", e?.message || e);
+      }
+      if (status === null || status === undefined || status === "connected") continue;
+      bad.push(`${name} — ${mcpStatusReason(normalizeMcpStatus(status))}`);
+    }
+    if (!bad.length) return "";
+    // The status is from the last check (a probe, or the previous turn's init), so
+    // it can be one turn stale in either direction: the model is told to trust
+    // its own tool list over this paragraph.
+    return `Lần kiểm tra gần nhất cho thấy các MCP server người dùng đã bật sau đây không dùng được: ${bad.join("; ")}. ` +
+      "Nếu yêu cầu của người dùng cần đến một server trong số này mà bạn không có tool của nó, hãy nói rõ tên server, " +
+      `lý do và cách sửa: ${MCP_FIX_TEXT}. ` +
+      "Nếu bạn có tool của server đó thì cứ dùng bình thường. Đừng nhắc tới chúng khi không liên quan.";
+  }
+
   buildArgs() {
+    // One snapshot per turn, shared by the config file, --allowedTools and
+    // turnMcpNames, so the three can never disagree.
+    const extra = this.snapshotExtraServers();
+    this.turnMcpNames = Object.keys(extra).sort();
+    const allowedTools = [this.allowedTools, ...this.turnMcpNames.map((n) => `mcp__${n}`)].join(",");
     const args = [
       ...this.claudeArgsPrefix,
       "-p",
@@ -383,11 +496,11 @@ export class AgentSession {
       // that flag only pins the *MCP* config; it does nothing about plugins,
       // hooks, or any other user-level setting.
       "--setting-sources", "project",
-      "--mcp-config", this.mcpConfigPath(),
+      "--mcp-config", this.mcpConfigPath(extra),
       // Every built-in tool off: this agent has no business reading or writing
       // the user's filesystem, and the browser tools all arrive over MCP.
       "--tools", "",
-      "--allowedTools", this.allowedTools,
+      "--allowedTools", allowedTools,
     ];
     // Only for a turn that actually carries an image. The text path writes the
     // prompt and closes stdin; stream-json inverts that (measured -- see the
@@ -398,7 +511,11 @@ export class AgentSession {
     const panelSettings = this.panelSettingsPath();
     if (panelSettings) args.push("--settings", panelSettings);
     if (this.model) args.push("--model", this.model);
-    if (this.systemPrompt) args.push("--append-system-prompt", this.systemPrompt);
+    // A single space, never a newline: on Windows buildSpawn goes through
+    // cmd.exe, which ends the command line at the first LF even inside quotes and
+    // would drop the rest of the argv (--resume/--session-id included).
+    const prompt = [this.systemPrompt, this.mcpStatusParagraph()].filter(Boolean).join(" ");
+    if (prompt) args.push("--append-system-prompt", prompt);
     if (this.started) args.push("--resume", this.sessionId);
     else args.push("--session-id", this.sessionId);
     return args;
@@ -413,6 +530,7 @@ export class AgentSession {
     this.steps.clear();
     this.phase = null;
     this.lastStderrLine = null;
+    this.mcpStatusSent = false;
     this.emit({ type: "turn_start" });
 
     // Checked before spawning, not left to the spawn's own error. A missing
@@ -577,6 +695,23 @@ export class AgentSession {
       }
       return;
     }
+    if (event.type === "system" && event.subtype === "init") {
+      // Report the real status of every extra server this turn asked for --
+      // connected ones too, so a server that recovered clears its warning. A
+      // name the CLI did not list at all is "missing". Nothing goes to the
+      // panel: the model is told through the system prompt of the next turn.
+      if (this.turnMcpNames.length && !this.mcpStatusSent) {
+        this.mcpStatusSent = true;
+        const reported = new Map((event.mcp_servers || []).map((s) => [s?.name, s?.status]));
+        const servers = this.turnMcpNames.map((name) => ({ name, status: normalizeMcpStatus(reported.get(name) ?? "missing") }));
+        try {
+          this.onMcpStatus(servers);
+        } catch (e) {
+          this.log("[claude] onMcpStatus() threw:", e?.message || e);
+        }
+      }
+      return;
+    }
     if (event.type === "system" && event.subtype === "status" && event.status === "requesting") {
       this.setPhase("requesting");
       return;
@@ -636,32 +771,9 @@ export class AgentSession {
     );
   }
 
-  // Kills the child AND anything it started. On Windows the child is cmd.exe
-  // (buildSpawn has to go through a shell so PATHEXT finds claude.cmd), so
-  // `claude` is a GRANDchild: child.kill() takes down the shell and leaves the
-  // CLI running, the turn never ends, and the panel's stop button does nothing.
-  // CI caught exactly that — "not busy after stop" failed on windows-latest and
-  // passed everywhere else. taskkill /T is the tree kill; /F because a console
-  // app ignores the polite request.
+  // See killProcessTree for why this is not just child.kill().
   killChild(signal) {
-    if (!this.child) return;
-    if (process.platform === "win32" && this.child.pid) {
-      // Fire-and-forget: the `close` handler is what actually finishes the
-      // turn, and a failure here (child already gone) must not throw into the
-      // caller. detached+unref so this helper cannot outlive the server.
-      try {
-        const killer = spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.on("error", () => {});
-        killer.unref();
-      } catch {
-        this.child.kill(signal);
-      }
-      return;
-    }
-    this.child.kill(signal);
+    killProcessTree(this.child, signal);
   }
 
   stop() {

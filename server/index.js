@@ -27,7 +27,8 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { TokenStore } from "./tokens.js";
-import { AgentSession, claudeBinFromEnv } from "./agent.js";
+import { AgentSession, claudeBinFromEnv, buildSpawn, killProcessTree } from "./agent.js";
+import { PanelMcpStore, parseMcpGetStatus } from "./panel-mcp.js";
 import { isLoopbackHost, isLoopbackAddress, forwardedHeadersIn } from "./loopback.js";
 import { compareVersions, isValidTag, releaseUrls, parseChecksumFile, sha256File, reshapeToCheckout, isCacheFresh, buildRunnerSpawn, updateTaskName, LATEST_RELEASE_API } from "./updater.js";
 
@@ -936,6 +937,16 @@ async function mainHttp() {
 
   const INSTALL_DIR = join(homedir(), ".cc-chrome-bridge");
   const PANEL_CWD = join(homedir(), ".cc-chrome-bridge", "panel");
+  // The user's own MCP servers (from ~/.claude.json) the panel may enable. The
+  // store never hands secrets to the socket: list() is names/types/flags only,
+  // enabledConfigs() goes straight into the 0600 --mcp-config file in agent.js.
+  const MCP_CLAUDE_JSON = join(homedir(), ".claude.json");
+  const mcpStore = new PanelMcpStore({
+    claudeJsonPath: MCP_CLAUDE_JSON,
+    enabledPath: join(PANEL_CWD, "panel-mcp.json"),
+    bridgePort: PORT,
+    log,
+  });
   // Outside the install directory on purpose: a rollback overwrites the whole
   // install dir and would swallow the very record explaining why it rolled back.
   const UPDATE_STATUS_FILE = join(homedir(), ".ccchrome-update.json");
@@ -955,12 +966,13 @@ async function mainHttp() {
   // race structurally impossible rather than merely untested.
   let updateInFlight = false;
   let updateInFlightTimer = null;
-  // Everything under here is derived from the design's tool-set decision: the
-  // agent gets the chrome MCP tools and nothing else.
+  // Everything under here is derived from the design's tool-set decision. This
+  // is the BASE allowlist (the chrome MCP tools); the MCP servers the user
+  // enabled for the panel are appended per turn by AgentSession.
   const PANEL_ALLOWED_TOOLS = process.env.CC_CHROME_PANEL_TOOLS || "mcp__chrome";
   const PANEL_SYSTEM_PROMPT =
     "Bạn là trợ lý duyệt web chạy trong khung chat bên cạnh trình duyệt Chrome của người dùng. " +
-    "Bạn chỉ có các tool điều khiển trình duyệt, không đọc/ghi được file trên máy. " +
+    "Ngoài tool điều khiển trình duyệt, bạn có thể có thêm tool từ các MCP server người dùng đã bật; không đọc/ghi được file trên máy. " +
     "Bạn chỉ thao tác được trên các tab nằm trong tab group của phiên này; " +
     "muốn làm việc trên một trang người dùng đang mở, hãy bảo họ bấm nút \"Đưa tab này vào phiên\". " +
     "Trả lời ngắn gọn bằng tiếng Việt.";
@@ -975,6 +987,8 @@ async function mainHttp() {
       ws,
       token,
       agent: null,
+      // Lets a broadcast (mcp_servers) reach this panel without its own frame.
+      send: null,
       // Chosen here, handed to the MCP transport when the child initializes.
       mcpSessionId: randomUUID(),
     };
@@ -986,6 +1000,8 @@ async function mainHttp() {
     const send = (obj) => {
       if (ws.readyState === 1) ws.send(JSON.stringify(obj));
     };
+
+    panel.send = send;
 
     ws.on("close", () => {
       panels.delete(panelId);
@@ -1019,6 +1035,60 @@ async function mainHttp() {
     });
 
     ws.send(JSON.stringify({ type: "hello", panelId, version: VERSION }));
+  }
+
+  // Every open panel shows the same list, so a change made in one window (or by
+  // `claude mcp add` in a terminal) has to reach all of them, not just the asker.
+  function broadcastMcpServers(servers) {
+    for (const panel of panels.values()) panel.send?.({ type: "mcp_servers", servers });
+  }
+
+  // Status of the user's MCP servers, as the Claude CLI sees them. Kept in
+  // mcpStore's memory and fed from two places: a `claude mcp get <name>` probe
+  // (a few seconds, no API call) when a server is enabled and at bridge start,
+  // and the `init` line of every turn (AgentSession.onMcpStatus). A change goes
+  // to every panel as an ordinary mcp_servers broadcast, which the popover
+  // draws; the model hears about it through the next turn's system prompt.
+  const MCP_PROBE_TIMEOUT_MS = 15_000;
+  const mcpProbing = new Set(); // names with a probe in flight: at most one each
+  function broadcastIfStatusChanged(changed) {
+    if (!changed) return;
+    const list = mcpStore.list();
+    // [] also means "claude.json unreadable", which says nothing; never broadcast that.
+    if (list.length) broadcastMcpServers(list);
+  }
+  function probeMcpStatus(name) {
+    // The name goes into argv: refuse anything the CLI could read as a flag.
+    if (typeof name !== "string" || name.startsWith("-") || mcpProbing.has(name)) return;
+    mcpProbing.add(name);
+    const versionAtStart = mcpStore.statusVersion(name);
+    let out = "";
+    let done = false;
+    let timer = null;
+    const finish = (status) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      mcpProbing.delete(name);
+      // A timeout, a spawn error or output we do not recognise is no information.
+      // Also dropped when something else (a turn's init) reported this name while
+      // the probe was running: that reading is newer than ours.
+      if (status && mcpStore.statusVersion(name) === versionAtStart) broadcastIfStatusChanged(mcpStore.setStatus(name, status));
+    };
+    try {
+      mkdirSync(PANEL_CWD, { recursive: true });
+      const { command, args, options } = buildSpawn(claudeBinFromEnv(), ["mcp", "get", name]);
+      const child = spawn(command, args, { ...options, cwd: PANEL_CWD, stdio: ["ignore", "pipe", "ignore"] });
+      timer = setTimeout(() => { killProcessTree(child); finish(null); }, MCP_PROBE_TIMEOUT_MS);
+      timer.unref();
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => { if (out.length < 65536) out += chunk; });
+      child.on("error", (e) => { log(`mcp probe ${name}: ${e.message}`); finish(null); });
+      child.on("close", () => finish(parseMcpGetStatus(out)));
+    } catch (e) {
+      log(`mcp probe ${name}: ${e.message}`);
+      finish(null);
+    }
   }
 
   // Both ids a panel may replay are caller-supplied, and one of them reaches
@@ -1107,6 +1177,19 @@ async function mainHttp() {
         // that predates the activity timeline and only renders `tool`.
         protocol: Number(msg.protocol) || 1,
         resuming,
+        // Called once per turn, so a toggle made mid-turn only affects the next one.
+        // Only a panel that declared protocol 3 gets the user's servers: an older
+        // one has no MCP button, no status line and no way to untick, so handing
+        // it tools it cannot see or switch off would be a silent grant.
+        extraMcpServers: (Number(msg.protocol) || 1) >= 3 ? () => mcpStore.enabledConfigs() : () => ({}),
+        // Same gate as the servers themselves: an older panel never gets any, so
+        // there is nothing for the model to be told about.
+        mcpStatusOf: (Number(msg.protocol) || 1) >= 3 ? (name) => mcpStore.statusOf(name) : () => null,
+        onMcpStatus: (servers) => {
+          let changed = false;
+          for (const { name, status } of servers) changed = mcpStore.setStatus(name, status) || changed;
+          broadcastIfStatusChanged(changed);
+        },
         onEvent: (event) => send(event),
         log,
       });
@@ -1123,7 +1206,7 @@ async function mainHttp() {
         // hide UI the bridge would silently drop. A bridge is upgraded by the
         // installer while the extension only changes when the user reloads it
         // in chrome://extensions, so the two versions routinely disagree.
-        features: ["images"],
+        features: ["images", "mcp"],
       });
       if (takenOver) {
         send({
@@ -1168,6 +1251,30 @@ async function mainHttp() {
         if (updateInFlightTimer) { clearTimeout(updateInFlightTimer); updateInFlightTimer = null; }
         send({ type: "update_failed", reason: err.message });
       }
+      return;
+    }
+
+    // Work before `start`: the panel lists servers while it is still deciding
+    // whether to start, and nothing here needs an agent.
+    if (msg.type === "mcp_list") {
+      send({ type: "mcp_servers", servers: mcpStore.list() });
+      return;
+    }
+
+    if (msg.type === "mcp_set") {
+      if (!Array.isArray(msg.enabled) || !msg.enabled.every((n) => typeof n === "string")) {
+        throw new Error("mcp_set cần 'enabled' là mảng tên server.");
+      }
+      // null = claude.json unreadable (mid-write, broken): it says nothing about
+      // which servers exist, so refuse rather than broadcast an empty list.
+      const before = new Set(mcpStore.list().filter((s) => s.enabled).map((s) => s.name));
+      const updated = mcpStore.setEnabled(msg.enabled);
+      if (updated === null) throw new Error("Không đọc được ~/.claude.json — thử lại sau.");
+      broadcastMcpServers(updated);
+      // After the reply, and not awaited: a probe takes seconds and the checkbox
+      // must not wait for it. A newly ticked server is checked right away so its
+      // warning shows before the user's first message, not after it.
+      for (const s of updated) if (s.enabled && !before.has(s.name)) probeMcpStatus(s.name);
       return;
     }
 
@@ -1487,6 +1594,14 @@ async function mainHttp() {
   const wss = new WebSocketServer({ noServer: true, handleProtocols: pickSubprotocol });
   const panelWss = new WebSocketServer({ noServer: true, handleProtocols: pickSubprotocol });
   const panels = new Map(); // panelId -> PanelConnection (filled in by /panel below)
+
+  // There is no graceful-shutdown path in this process (it is killed by the
+  // service manager), so there is nothing to close this on; the watcher is
+  // created non-persistent and unref'd inside PanelMcpStore.watch, so it can
+  // never hold the process open.
+  mcpStore.watch((servers) => broadcastMcpServers(servers));
+  // Servers enabled in an earlier run have no status yet; ask about each once.
+  for (const s of mcpStore.list()) if (s.enabled) probeMcpStatus(s.name);
 
   httpServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);

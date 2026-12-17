@@ -66,11 +66,39 @@ window.ccLabels = (() => {
     return String(name ?? "").replace(/^mcp__chrome__/, "");
   }
 
+  // mcp__<server>__<tool> for any server other than the bridge's own. There is
+  // no per-tool wording to keep for these -- the panel cannot know what tools a
+  // user's servers will ever expose -- so the label is the two names as they are.
+  function externalMcpLabel(name) {
+    const m = /^mcp__(.+?)__(.+)$/.exec(String(name ?? ""));
+    if (!m || m[1] === "chrome") return null;
+    return `${m[1]} · ${m[2]}`;
+  }
+
   function stepLabel(name, locale) {
+    const external = externalMcpLabel(name);
+    if (external) return external;
     const key = bare(name);
     const entry = TOOL_LABELS[key];
     if (!entry) return key || "tool";
     return entry[locale] || entry.vi;
+  }
+
+  // Why a ticked MCP server is not usable, for its popover row. "" when there is
+  // nothing to say (connected, or nobody knows yet). Vietnamese only, like the
+  // connection errors: it is interface text, not activity wording. The same
+  // reasons are spelled out server-side in the system prompt (server/agent.js).
+  function mcpStatusReason(status) {
+    if (!status || status === "connected") return "";
+    if (status === "needs-auth") return "cần đăng nhập";
+    if (status === "pending") return "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)";
+    if (status === "missing") return "không khởi động được";
+    return `không kết nối được (${status})`;
+  }
+
+  // What to do about it; shown as the row's tooltip.
+  function mcpStatusFix() {
+    return "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó";
   }
 
   function phaseLabel(phase, locale) {
@@ -137,5 +165,5 @@ window.ccLabels = (() => {
     return fallback;
   }
 
-  return { stepLabel, phaseLabel, stepSubtitle, formatSize, resultHeading, formatInput, detectLocale };
+  return { stepLabel, mcpStatusReason, mcpStatusFix, phaseLabel, stepSubtitle, formatSize, resultHeading, formatInput, detectLocale };
 })();

@@ -45,6 +45,24 @@ check("a missing name never renders undefined",
   typeof ccLabels.stepLabel(undefined, "vi") === "string" && !ccLabels.stepLabel(undefined, "vi").includes("undefined"),
   ccLabels.stepLabel(undefined, "vi"));
 
+// --- MCP tools and warnings --------------------------------------------------
+
+check("a non-chrome MCP tool reads server · tool",
+  ccLabels.stepLabel("mcp__atlassian__getJiraIssue", "vi") === "atlassian · getJiraIssue", ccLabels.stepLabel("mcp__atlassian__getJiraIssue", "vi"));
+check("the same in English", ccLabels.stepLabel("mcp__atlassian__getJiraIssue", "en") === "atlassian · getJiraIssue");
+check("a tool name that itself contains double underscores keeps them",
+  ccLabels.stepLabel("mcp__srv__a__b", "vi") === "srv · a__b", ccLabels.stepLabel("mcp__srv__a__b", "vi"));
+check("chrome tools keep their old labels", ccLabels.stepLabel("read_page", "vi") === "Đọc trang");
+check("needs-auth reason", ccLabels.mcpStatusReason("needs-auth") === "cần đăng nhập", ccLabels.mcpStatusReason("needs-auth"));
+check("pending reason names the old CLI",
+  ccLabels.mcpStatusReason("pending") === "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)", ccLabels.mcpStatusReason("pending"));
+check("missing means it never started", ccLabels.mcpStatusReason("missing") === "không khởi động được", ccLabels.mcpStatusReason("missing"));
+check("any other status is named", ccLabels.mcpStatusReason("failed") === "không kết nối được (failed)", ccLabels.mcpStatusReason("failed"));
+check("connected and null have no reason", ccLabels.mcpStatusReason("connected") === "" && ccLabels.mcpStatusReason(null) === "" && ccLabels.mcpStatusReason(undefined) === "");
+check("the fix text says what to run",
+  ccLabels.mcpStatusFix() === "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó", ccLabels.mcpStatusFix());
+check("the old log-line formatter is gone", ccLabels.mcpStatusText === undefined);
+
 // --- subtitles ---------------------------------------------------------------
 
 check("a url is the subtitle when there is one", ccLabels.stepSubtitle({ url: "https://example.com" }) === "https://example.com", ccLabels.stepSubtitle({ url: "https://example.com" }));

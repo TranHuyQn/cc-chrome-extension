@@ -259,7 +259,10 @@ attached them.
   CVE-2024-27980) and `cmd` treats the JSON's `"` as quoting toggles. The mode
   is re-applied on every write because `writeFileSync`'s `mode` only applies at
   creation. Nothing prunes these files; they live in `PANEL_CWD`, which nothing
-  prunes either.
+  prunes either. Since the MCP-servers feature they also carry the ticked
+  servers' own credentials (e.g. `headers`) copied from `~/.claude.json`: still
+  mode 0600 and deleted on dispose, but a file is left behind, credentials
+  included, if the bridge is killed mid-turn.
 - Historical note, now moot: earlier versions had a second `stdio` mode
   bridge that ignored path routing entirely, so a hand-typed
   `ws://127.0.0.1:9876/ws?token=anything` would dial `/panel` on it and evict
@@ -469,12 +472,15 @@ attached them.
   Chrome — `test/panel-stream.test.mjs`'s fake browser has no
   `createImageBitmap`/`OffscreenCanvas`, and stubbing them there would assert
   that the stub works, nothing more.
-- The bridge advertises `features: ["images"]` on `ready`, and the panel hides
-  its attach button (and ignores paste/drop) when it is absent. `protocol` was
-  deliberately NOT bumped for this: it means "which server→panel event shapes
-  this panel understands", images change none of them, and its only reader is
-  `this.protocol < 2` in `server/agent.js`. A version number nothing reads is
-  worse than no version number.
+- The bridge advertises `features: ["images", "mcp"]` on `ready`, and the panel
+  hides its attach button (and ignores paste/drop) when `images` is absent, its
+  MCP button when `mcp` is. `protocol` was deliberately NOT bumped for images:
+  it means "which server→panel event shapes this panel understands", images
+  change none of them, and for that feature its only reader was
+  `this.protocol < 2`. It is bumped only when a shape appears — 3 added the user's
+  MCP servers (it once also added a `mcp_status` event, since removed; see the
+  status entry below), read as `protocol >= 3` in `server/index.js`. A version
+  number nothing reads is worse than no version number.
 - The chat log follows new content **only while the user is already at the
   bottom** (`stick`, maintained by a `scroll` listener with 24px of slack). All
   three former `logEl.scrollTop = logEl.scrollHeight` sites go through
@@ -560,10 +566,96 @@ attached them.
   convenience button is the wrong trade. The user's own bubbles are never
   rendered as Markdown — what they typed is the message the server received, and
   reinterpreting it would show them something else.
-- The panel declares `protocol: 2` in its `start` frame. A bridge is upgraded by
-  the installer while the extension only changes when the user reloads it in
-  `chrome://extensions`, so the server still emits the pre-timeline `tool` event
-  to anything that does not ask for 2. Do not delete that branch.
+- The panel declares `protocol: 3` in its `start` frame (`PROTOCOL` in
+  `extension/sidepanel.js`). A bridge is upgraded by the installer while the
+  extension only changes when the user reloads it in `chrome://extensions`, so
+  the server still emits the pre-timeline `tool` event to anything that does not
+  ask for 2, and the user's MCP servers (with their status) only to a panel that
+  asks for 3. Do not delete either branch. The same gate decides who
+  gets the user's MCP servers at all: `/panel`'s `start` handler passes
+  `extraMcpServers` only when the panel declared protocol >= 3, because an older
+  panel has no button, no status line and no way to untick them
+  (`test/panel-mcp-bridge.test.mjs`, "protocol 2 panel"). The opposite pairing is
+  covered by a feature flag instead: the bridge advertises `features:
+  ["images","mcp"]` and the panel hides its MCP button when `mcp` is absent.
+- **MCP servers in the panel are copied, not loaded.** `PanelMcpStore`
+  (`server/panel-mcp.js`) reads the top-level `mcpServers` of `~/.claude.json` at
+  list time and at every spawn — never cached across turns — and
+  `AgentSession` writes only the ticked entries into the per-turn 0600
+  `--mcp-config` file and into `--allowedTools`. `--strict-mcp-config` and
+  `--setting-sources project` stay. **Native loading was measured and rejected**
+  (2026-12-17, spec `docs/superpowers/specs/2026-12-17-panel-mcp-servers-design.md`):
+  with `--setting-sources project` the child loads **0** servers; with
+  `user,project` it loads 11, including plugin servers whose `SessionStart`
+  hooks reopen the "Phiên mới" bug and the bridge itself (`chrome`,
+  `chrome-profile2`) under other tokens — an MCP session and tab group left
+  behind per turn for 8 h, since `claude -p` sends no DELETE. Do not "simplify"
+  to native loading without re-measuring.
+- **What the store refuses to list, and why each is an invariant.** The name
+  `chrome` (collides with the panel's own entry); `__proto__`, `constructor`,
+  `prototype` and any name outside `/^[A-Za-z0-9_-]+$/` (the name becomes a
+  `mcp__<name>` allow-rule and an object key); and any http/sse URL pointing at
+  the bridge itself (loopback host + the bridge's `PORT`), which would recurse
+  into this bridge. Only `http`/`sse` entries with a `url` are `supported`;
+  stdio is listed but never selectable. The enabled list in
+  `panel/panel-mcp.json` (`{ "enabled": [...] }`, 0600) is **re-filtered when
+  read** — a hand-edited stdio or odd name must never reach `--mcp-config` — and
+  an enabled name that vanishes from `~/.claude.json` is pruned. An unreadable or
+  half-written `~/.claude.json` is "unknown", **not** "no servers": the list is
+  left alone and `mcp_set` is refused, otherwise a concurrent rewrite by
+  `claude mcp add` would wipe the user's ticks. The watcher watches the **home
+  directory**, not the file, because Claude Code rewrites it by atomic rename and
+  a file watch dies with the old inode.
+- **MCP control is `/panel` only.** `mcp_list` / `mcp_set` / `mcp_servers` are
+  panel frames; there is no HTTP endpoint and no MCP tool, so Claude cannot
+  enable a server for itself. `mcp_servers` is broadcast to **every** open panel
+  (that is how a second window or profile stays in sync) and carries `name`, `type`,
+  `supported`, `enabled` and `status` only — never url, headers, env or command. Any new field on it
+  has to be checked against that sentence first.
+- **A ticked server is a prompt-injection surface.** The panel's tools read page
+  text and the run is headless (no permission prompt), so a page can steer the
+  model into any tool of any ticked server. The README security section says so;
+  keep it there, and do not add auto-enable or "enable all".
+- **MCP server status goes to the model and the popover, never to the log.**
+  The panel spawns one `claude` per turn, so every turn reconnects every ticked
+  server; a per-turn `⚠` log line (the old `mcp_status` event, now removed —
+  the panel ignores the frame) fired on every message even when the message had
+  nothing to do with the server. **Measured 2026-12-17: in `-p` mode a
+  `needs-auth` server contributes no tools at all** (not even an `authenticate`
+  tool), so the model can only guess ("I don't see a nexlev tool") unless it is
+  told. The mechanism: `PanelMcpStore` keeps an in-memory `status` per name
+  (`setStatus` validates it against `/^[a-z][a-z-]{0,31}$/`, else `"unknown"`).
+  It is fed by (a) `probeMcpStatus` in `server/index.js` — `claude mcp get <name>`
+  through `buildSpawn`, cwd `PANEL_CWD`, 15 s timeout, parsed by
+  `parseMcpGetStatus`, run when `mcp_set` newly enables a name and once at
+  startup for each enabled name, fire-and-forget (the `mcp_set` reply never waits
+  for it) with at most one probe in flight per name — and (b) `AgentSession`'s
+  `onMcpStatus`, called from every turn's `system:init` with each of the turn's
+  extra servers (connected ones too, so a recovered server clears; absent from
+  init = `missing`). A change broadcasts `mcp_servers` (which now carries
+  `status`). Each turn `buildArgs()` appends one Vietnamese paragraph to
+  `--append-system-prompt` listing the turn's enabled servers whose status is
+  known and not `connected`, with reason and fix, telling the model to mention
+  them **only** when the request needs one it has no tool for, and to use the
+  server normally if it does have its tools. **The status is one turn behind by
+  construction** — the paragraph is built before this turn's `init` exists — so
+  a server that broke mid-session is reported from the next message, and one
+  signed into since the last check is still described as unusable until then;
+  hence the wording "the latest check shows" and the "trust your tool list"
+  clause. A probe that began before a turn's `init` and ends after it must not
+  overwrite the newer reading: `setStatus` bumps a per-name `statusVersion`, and
+  a probe drops its answer if that moved since it started. The paragraph is
+  joined to the base prompt with a **space, never a newline** — on win32
+  `buildSpawn` goes through cmd.exe, which ends the command line at the first LF
+  even inside quotes and would silently drop `--resume`/`--session-id`. The
+  popover shows `⚠` only on ticked rows (nobody re-checks an unticked server, so
+  its status goes stale). A probe timeout kills the process tree
+  (`killProcessTree`, the same helper as `AgentSession`). Both names and statuses are
+  restricted to plain tokens before they get there, since the paragraph is a
+  system prompt. A probe that times out or prints something unrecognised changes
+  nothing. CLI 2.1.197 leaves servers `pending` in `-p` mode and the model then
+  writes the tool call as text; 2.1.351 connects (measured under a service-like
+  `env -i` environment); there is deliberately no CLI-version gating in code.
 - The update path is the one place a **local** action replaces the bridge with
   code fetched from the internet, so its gate is deliberately the narrowest one
   in the repo: `/panel` only — no HTTP endpoint, no MCP tool, so **Claude cannot
