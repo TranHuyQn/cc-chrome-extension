@@ -455,7 +455,7 @@ check("a click outside closes it", mcpMenu.hidden === true, `hidden=${mcpMenu.hi
 // No servers at all.
 sandbox.handle({ type: "mcp_servers", servers: [] });
 for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
-check("an empty list explains how to add one", plainText(mcpMenu).includes("Chưa có MCP nào") && plainText(mcpMenu).includes("claude mcp add"), plainText(mcpMenu));
+check("an empty list explains how to add one", plainText(mcpMenu).includes("Chưa có MCP nào") && plainText(mcpMenu).includes("claude mcp add --scope user"), plainText(mcpMenu));
 eq("and the button drops back to plain MCP", mcpBtn.textContent, "MCP");
 (docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
 

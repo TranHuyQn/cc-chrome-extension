@@ -180,7 +180,7 @@ Không viết code. Nếu bước này **fail**, DỪNG và báo Huy — mọi t
 - Produces:
   - `ccLabels.stepLabel("mcp__atlassian__getJiraIssue","vi")` === `"atlassian · getJiraIssue"`; tool `mcp__chrome__*` giữ hành vi cũ.
   - `ccLabels.mcpStatusText("nexlev","needs-auth")` === `"⚠ nexlev: cần đăng nhập — chạy /mcp trong Claude Code ở terminal"`; status khác → `"⚠ <name>: không kết nối được (<status>)"`; `"missing"` → `"⚠ <name>: không khởi động được"`.
-  - Nút `#mcp`: hiện khi `features` có `"mcp"`, chữ `MCP · <số đang bật>` (0 thì `MCP`). Bấm → gửi `mcp_list` và mở `#mcpMenu`. Mỗi dòng: checkbox + tên + `type`; `supported:false` → checkbox `disabled`, ghi "chưa hỗ trợ". Đổi checkbox → gửi `mcp_set` với **toàn bộ** tên đang tick. Danh sách rỗng → dòng "Chưa có MCP nào — thêm bằng `claude mcp add` trong terminal". Dòng chân: "Áp dụng từ tin nhắn kế tiếp". Bấm ra ngoài → đóng.
+  - Nút `#mcp`: hiện khi `features` có `"mcp"`, chữ `MCP · <số đang bật>` (0 thì `MCP`). Bấm → gửi `mcp_list` và mở `#mcpMenu`. Mỗi dòng: checkbox + tên + `type`; `supported:false` → checkbox `disabled`, ghi "chưa hỗ trợ". Đổi checkbox → gửi `mcp_set` với **toàn bộ** tên đang tick. Danh sách rỗng → dòng "Chưa có MCP nào — thêm bằng `claude mcp add --scope user` trong terminal". Dòng chân: "Áp dụng từ tin nhắn kế tiếp". Bấm ra ngoài → đóng.
   - `mcp_servers` → cập nhật nút và (nếu đang mở) popover. `mcp_status` → thêm một dòng hệ thống vào log cho mỗi server (dùng cùng kiểu dòng với thông báo lỗi hiện có), có journal như các dòng hệ thống khác.
 
 - [ ] **Step 1: Viết test fail**:
@@ -208,5 +208,5 @@ Không viết code. Nếu bước này **fail**, DỪNG và báo Huy — mọi t
   - Tick `atlassian` → mở cửa sổ Chrome thứ hai, popover ở đó cũng đã tick.
   - Chat: "đọc trang này rồi tìm issue Jira liên quan" → timeline có dòng `atlassian · …`, kết quả đúng.
   - Tick `nexlev`, gửi tin → log có `⚠ nexlev: cần đăng nhập…`.
-  - Terminal `claude mcp add --transport http test-x https://example.com/mcp` → popover có `test-x` (chưa tick) trong vài giây; `claude mcp remove test-x` → biến mất.
+  - Terminal `claude mcp add --scope user --transport http test-x https://example.com/mcp` → popover có `test-x` (chưa tick) trong vài giây; `claude mcp remove --scope user test-x` → biến mất.
   Kết quả: báo Huy từng mục đạt/không đạt kèm bằng chứng (text từ `read_page`/log bridge).

@@ -555,11 +555,13 @@ server and Claude can call its tools in the next message; the activity timeline 
 `server · tool`.
 
 - **Where the list comes from.** The top-level `mcpServers` of `~/.claude.json`, read each time the
-  list is shown and at the start of every chat turn. Add or remove one with `claude mcp add` /
-  `claude mcp remove` and it appears in (or disappears from) the popover within a few seconds, no
-  restart. A server you remove is also dropped from your ticked list; adding it back later starts
-  unticked. Servers that only exist in a project's own config, or that come from a plugin, are not
-  listed.
+  list is shown and at the start of every chat turn. Add or remove one with
+  `claude mcp add --scope user …` / `claude mcp remove --scope user …` and it appears in (or
+  disappears from) the popover within a few seconds, no restart. **Use `--scope user`**: without it
+  `claude mcp add` defaults to `--scope local`, which stores the server under the current project in
+  `~/.claude.json`, and the panel does not read that. A server you remove is also dropped from your ticked list; adding it back later starts
+  unticked. Servers that only exist in a project's own config (local or project scope), or that come from a
+  plugin, are not listed.
 - **One list for everything.** The ticked set is stored on the bridge
   (`~/.cc-chrome-bridge/panel/panel-mcp.json`, mode `600`), not in the browser, so every window and
   every Chrome profile connected to the same bridge shows the same ticks and updates the moment one
@@ -699,7 +701,7 @@ agent) has no way to trigger an update itself.
 | `CC_CHROME_TIMEOUT_MS` | `45000` | Timeout for each command sent to the extension. |
 | `CC_CHROME_SESSION_TTL_MS` | `28800000` (8 hours) | An MCP session idle for longer than this is closed and cleaned up. |
 | `CC_CHROME_RECONNECT_GRACE_MS` | `25000` | While the extension is not connected, each command **waits** this long before reporting an error. Chrome kills the extension's service worker when the Chrome window is in the background (closing the socket with code 1001) and an alarm brings it back within about 30 seconds — this grace window makes commands slow rather than broken. Must be smaller than `CC_CHROME_TIMEOUT_MS`. |
-| `CC_CHROME_PANEL_TOOLS` | `mcp__chrome` | The list of MCP tools (passed straight into Claude Code's `--allowedTools` flag) the side panel agent may call. Unrelated to the `--tools` flag — that one is hard-locked to `""` to disable every built-in tool (file read/write, …); this variable only picks among the remaining MCP tools (by default just the `mcp__chrome` group), and does not re-open file access. Only has an effect when the panel is on (see [Side panel chat](#side-panel-chat)). |
+| `CC_CHROME_PANEL_TOOLS` | `mcp__chrome` | The base list of MCP tools (passed into Claude Code's `--allowedTools` flag) the side panel agent may call. On each turn the bridge appends `mcp__<name>` for every MCP server ticked in the panel (see [Choosing MCP servers for the chat](#choosing-mcp-servers-for-the-chat)); this variable does not name them. Unrelated to the `--tools` flag — that one is hard-locked to `""` to disable every built-in tool (file read/write, …); this variable only picks among the remaining MCP tools (by default just the `mcp__chrome` group), and does not re-open file access. Only has an effect when the panel is on (see [Side panel chat](#side-panel-chat)). |
 | `CC_CHROME_EXTENSION_ID` | — | Accept exactly one extension ID. **Only usable when everyone installs the signed `.crx` build** (the ID is printed by `npm run build` and is determined by `key.pem`): a zip + **Load unpacked** install derives the ID from the directory path, which differs per machine — setting this variable in that case locks everyone out. Unset means every `chrome-extension://` origin is accepted. See also [Security notes](#security-notes): this pin narrows the forged-origin hole, it does not close it. |
 
 To change the port on the extension side: click the extension icon → edit "Địa chỉ MCP server" (MCP
@@ -761,8 +763,8 @@ server address) → **Lưu & kết nối lại** (Save & reconnect).
   call **any tool of that server** — create or edit issues, read private repositories — **without
   asking you first**, because the panel runs headless and cannot show a permission prompt. Tick only
   servers you would accept a web page influencing, and untick them when you are done. The bridge
-  never sends a server's URL, headers or credentials to the panel: the list carries names and
-  transport types only, and the server entries reach the child `claude` through the same `600` file
+  never sends a server's URL, headers or credentials to the panel: the list carries each server's
+  name, transport type, whether it is supported and whether it is ticked — nothing else, and the server entries reach the child `claude` through the same `600` file
   as the token below.
 - **The panel's MCP token travels through a file, not through argv.** `AgentSession.mcpConfigPath()`
   writes the `--mcp-config` content (including `Authorization: Bearer <token>`) into

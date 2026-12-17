@@ -469,12 +469,14 @@ attached them.
   Chrome — `test/panel-stream.test.mjs`'s fake browser has no
   `createImageBitmap`/`OffscreenCanvas`, and stubbing them there would assert
   that the stub works, nothing more.
-- The bridge advertises `features: ["images"]` on `ready`, and the panel hides
-  its attach button (and ignores paste/drop) when it is absent. `protocol` was
-  deliberately NOT bumped for this: it means "which server→panel event shapes
-  this panel understands", images change none of them, and its only reader is
-  `this.protocol < 2` in `server/agent.js`. A version number nothing reads is
-  worse than no version number.
+- The bridge advertises `features: ["images", "mcp"]` on `ready`, and the panel
+  hides its attach button (and ignores paste/drop) when `images` is absent, its
+  MCP button when `mcp` is. `protocol` was deliberately NOT bumped for images:
+  it means "which server→panel event shapes this panel understands", images
+  change none of them, and for that feature its only reader was
+  `this.protocol < 2`. It is bumped only when an event shape appears — 3 added
+  `mcp_status`, read as `this.protocol >= 3` in `server/agent.js`. A version
+  number nothing reads is worse than no version number.
 - The chat log follows new content **only while the user is already at the
   bottom** (`stick`, maintained by a `scroll` listener with 24px of slack). All
   three former `logEl.scrollTop = logEl.scrollHeight` sites go through
@@ -599,8 +601,8 @@ attached them.
 - **MCP control is `/panel` only.** `mcp_list` / `mcp_set` / `mcp_servers` are
   panel frames; there is no HTTP endpoint and no MCP tool, so Claude cannot
   enable a server for itself. `mcp_servers` is broadcast to **every** open panel
-  (that is how a second window or profile stays in sync) and carries name, type
-  and `supported` only — never url, headers, env or command. Any new field on it
+  (that is how a second window or profile stays in sync) and carries `name`, `type`,
+  `supported` and `enabled` only — never url, headers, env or command. Any new field on it
   has to be checked against that sentence first.
 - **A ticked server is a prompt-injection surface.** The panel's tools read page
   text and the run is headless (no permission prompt), so a page can steer the

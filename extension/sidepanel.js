@@ -428,7 +428,7 @@ function paintMcpMenu() {
   mcpMenuEl.textContent = "";
   mcpBoxes = new Map();
   if (!mcpServers.length) {
-    mcpMenuEl.appendChild(mcpNote("Chưa có MCP nào — thêm bằng `claude mcp add` trong terminal"));
+    mcpMenuEl.appendChild(mcpNote("Chưa có MCP nào — thêm bằng `claude mcp add --scope user` trong terminal"));
   }
   for (const server of mcpServers) {
     const row = document.createElement("label");

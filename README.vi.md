@@ -534,10 +534,12 @@ chat dùng thêm một số trong đó — Jira, GitHub... Tick một server là
 tin nhắn kế tiếp; dòng hoạt động hiện chúng dưới dạng `server · tool`.
 
 - **Danh sách lấy từ đâu.** Khoá `mcpServers` cấp cao nhất của `~/.claude.json`, đọc lại mỗi lần hiện
-  danh sách và đầu mỗi lượt chat. Thêm/gỡ bằng `claude mcp add` / `claude mcp remove` thì vài giây sau
-  popover tự có/mất, không cần restart. Server bị gỡ cũng bị xoá khỏi danh sách đã tick; cài lại cùng
-  tên thì chưa tick. Server chỉ có trong cấu hình riêng của một project, hoặc đến từ plugin, không được
-  liệt kê.
+  danh sách và đầu mỗi lượt chat. Thêm/gỡ bằng `claude mcp add --scope user …` / `claude mcp remove --scope user …` thì vài giây
+  sau popover tự có/mất, không cần restart. **Phải dùng `--scope user`**: không có cờ này thì
+  `claude mcp add` mặc định `--scope local`, lưu server dưới project hiện tại trong `~/.claude.json`,
+  mà panel không đọc chỗ đó. Server bị gỡ cũng bị xoá khỏi danh sách đã tick; cài lại cùng
+  tên thì chưa tick. Server chỉ có trong cấu hình riêng của một project (scope local/project), hoặc đến từ plugin,
+  không được liệt kê.
 - **Một danh sách cho tất cả.** Tập đã tick lưu ở bridge
   (`~/.cc-chrome-bridge/panel/panel-mcp.json`, mode `600`), không lưu trong trình duyệt — nên mọi cửa
   sổ và mọi Chrome profile nối cùng một bridge thấy cùng các dấu tick, và cập nhật ngay khi một bên đổi.
@@ -686,7 +688,7 @@ chính máy này — Claude (agent) không có cách nào tự kích hoạt vi�
 | `CC_CHROME_TIMEOUT_MS` | `45000` | Timeout mỗi lệnh gửi tới extension. |
 | `CC_CHROME_SESSION_TTL_MS` | `28800000` (8 tiếng) | Session MCP không hoạt động quá lâu sẽ bị đóng và dọn. |
 | `CC_CHROME_RECONNECT_GRACE_MS` | `25000` | Khi extension chưa kết nối, mỗi lệnh sẽ **chờ** ngần này rồi mới báo lỗi. Chrome huỷ service worker của extension khi cửa sổ Chrome nằm ở nền (đóng socket với mã 1001), alarm bật lại trong khoảng 30 giây — nhờ khoảng chờ này lệnh chỉ bị chậm thay vì hỏng. Phải nhỏ hơn `CC_CHROME_TIMEOUT_MS`. |
-| `CC_CHROME_PANEL_TOOLS` | `mcp__chrome` | Danh sách MCP tool (truyền thẳng vào cờ `--allowedTools` của Claude Code) mà agent trong khung chat side panel được phép gọi. Không liên quan đến cờ `--tools` — cờ đó bị khóa cứng về `""` để tắt hết tool dựng sẵn (đọc/ghi file...), biến này chỉ chọn trong số các MCP tool còn lại (mặc định chỉ nhóm `mcp__chrome`), không mở lại quyền file. Chỉ có tác dụng khi khung chat bật (xem [Khung chat](#khung-chat-side-panel)). |
+| `CC_CHROME_PANEL_TOOLS` | `mcp__chrome` | Danh sách MCP tool nền (truyền vào cờ `--allowedTools` của Claude Code) mà agent trong khung chat side panel được phép gọi. Mỗi lượt, bridge nối thêm `mcp__<tên>` cho từng MCP server đã tick trong panel (xem [Chọn MCP server cho khung chat](#chọn-mcp-server-cho-khung-chat)); biến này không liệt kê chúng. Không liên quan đến cờ `--tools` — cờ đó bị khóa cứng về `""` để tắt hết tool dựng sẵn (đọc/ghi file...), biến này chỉ chọn trong số các MCP tool còn lại (mặc định chỉ nhóm `mcp__chrome`), không mở lại quyền file. Chỉ có tác dụng khi khung chat bật (xem [Khung chat](#khung-chat-side-panel)). |
 | `CC_CHROME_EXTENSION_ID` | — | Chỉ chấp nhận đúng một extension ID. **Chỉ dùng được khi mọi người cài bản `.crx` đã ký** (ID in ra khi `npm run build`, do `key.pem` quyết định): cài kiểu zip + **Load unpacked** sinh ID theo đường dẫn, khác nhau trên từng máy — đặt biến này khi đó sẽ khoá cả team ra ngoài. Không đặt thì chấp nhận mọi `chrome-extension://`. Xem thêm [Lưu ý bảo mật](#lưu-ý-bảo-mật): pin này thu hẹp chứ không đóng được lỗ origin giả. |
 
 Đổi port ở phía extension: bấm icon extension → sửa "Địa chỉ MCP server" → **Lưu & kết nối lại**.
@@ -707,7 +709,7 @@ chính máy này — Claude (agent) không có cách nào tự kích hoạt vi�
   của server đó** — tạo/sửa issue, đọc repo riêng tư — **mà không hỏi bạn**, vì panel chạy headless và
   không hiện được hộp xin quyền. Chỉ tick server mà bạn chấp nhận để một trang web tác động, và bỏ tick
   khi dùng xong. Bridge không bao giờ gửi URL, header hay credential của server sang panel: danh sách chỉ
-  mang tên và loại transport, còn cấu hình server đến tiến trình `claude` con qua đúng file `600` như
+  mang tên, loại transport, trạng thái hỗ trợ và đã tick hay chưa — không gì khác, còn cấu hình server đến tiến trình `claude` con qua đúng file `600` như
   token ở dưới.
 - **Token MCP của khung chat đi qua một file, không qua argv.** `AgentSession.mcpConfigPath()` ghi `--mcp-config` (kèm `Authorization: Bearer <token>`) vào `.mcp-config-<sessionId>.json` trong `~/.cc-chrome-bridge/panel`, `chmod 600`, rồi chỉ truyền đúng **đường dẫn** đó vào dòng lệnh `claude` con — bản thân token không nằm trong argv nữa. Trước 1.0.0 nó từng là JSON ghi thẳng vào tham số, đọc được bằng `ps`/`/proc/<pid>/cmdline` trong suốt vòng đời tiến trình con; đổi sang file còn giải quyết luôn việc spawn trên Windows, nơi `cmd.exe` diễn giải lại dấu `"` bên trong JSON đó. Rủi ro còn lại: quyền `600` được set lại ở **mọi lần ghi** vì `mode` của `writeFileSync` chỉ áp dụng lúc tạo file; `dispose()` xoá file khi phiên kết thúc bình thường, nhưng bridge bị kill thẳng tay thì `dispose()` không chạy — file có thể tồn lại trên đĩa, và đó là lý do `uninstall.sh` quét dọn `.mcp-config-*.json` còn sót trong `panel/`.
 - **`install.sh` cũng đưa token vào argv, đúng một lần, khi đăng ký MCP server.** Bước `claude mcp add ... --header "Authorization: Bearer <token>"` truyền token thẳng vào dòng lệnh của tiến trình `claude` con, nên user local khác đọc được bằng `ps`/`/proc/<pid>/cmdline` trong suốt vòng đời lệnh đó. Cùng loại đánh đổi có chủ ý như trên, chỉ khác là vòng đời ngắn (một lệnh, không phải mỗi lượt chat) — và cũng chỉ trên chính máy vốn đã giữ token trong `~/.ccchrome.json`.
