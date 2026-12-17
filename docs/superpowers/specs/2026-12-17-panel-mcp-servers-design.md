@@ -229,3 +229,33 @@ read-at-spawn, exclusion rules, panel-only control surface).
 - Exact module split (e.g. a new `server/panel-mcp.js`).
 - Popover markup/CSS, matching existing panel style.
 - Whether `CC_CHROME_PANEL_TOOLS` composition needs a separator guard.
+
+
+## Amendment 2026-12-17 — status reaches the model, not the log (Huy's decision)
+
+Real-Chrome testing showed the per-turn `⚠` log line fires on **every** message
+for a ticked-but-unauthenticated server, even when the message has nothing to do
+with it — the panel spawns one `claude` per turn, so every turn reconnects. In
+the terminal CLI the session connects once and stays quiet. Huy's requirement:
+behave like Claude does elsewhere — when the user asks for something that needs
+`atlassian` and it needs sign-in, **Claude says so in its answer**; otherwise
+nothing is shown in the log.
+
+Measured (2026-12-17): in `-p` mode a `needs-auth` server contributes **no tools
+at all** (no `authenticate` tool either), and the model only guesses ("I don't see
+a nexlev tool"). So the model must be told. `claude mcp get <name>` reports the
+status (`✔ Connected` / `! Needs authentication` / failed) in ~2 s with no API
+call.
+
+Design change:
+- The bridge keeps a per-server status cache (in memory). Sources: (a) a
+  background `claude mcp get <name>` probe when a server becomes enabled
+  (`mcp_set`) and at bridge start for already-enabled servers; (b) every turn's
+  `system/init` `mcp_servers`, reported by `AgentSession` through a callback.
+- Each turn, enabled servers whose cached status is known and not `connected`
+  are described in the `--append-system-prompt` text, with the reason and the
+  fix, and an instruction to mention them **only** when the request needs them.
+- `mcp_servers` gains a non-secret `status` field (null when unknown); the
+  popover shows `⚠ <reason>` beside a server that is not connected.
+- The per-turn `mcp_status` log line is removed (event no longer sent to the
+  panel). The protocol >= 3 gate on extra servers stays.

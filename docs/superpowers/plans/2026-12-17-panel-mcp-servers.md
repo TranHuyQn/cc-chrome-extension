@@ -210,3 +210,25 @@ Không viết code. Nếu bước này **fail**, DỪNG và báo Huy — mọi t
   - Tick `nexlev`, gửi tin → log có `⚠ nexlev: cần đăng nhập…`.
   - Terminal `claude mcp add --scope user --transport http test-x https://example.com/mcp` → popover có `test-x` (chưa tick) trong vài giây; `claude mcp remove --scope user test-x` → biến mất.
   Kết quả: báo Huy từng mục đạt/không đạt kèm bằng chứng (text từ `read_page`/log bridge).
+
+
+---
+
+### Task 8: Status goes to the model and the popover, not the log (amendment)
+
+Spec: "Amendment 2026-12-17" section. Supersedes the `mcp_status` log-line parts of Tasks 3 and 6.
+
+**Files:** `server/panel-mcp.js`, `server/agent.js`, `server/index.js`, `extension/sidepanel.js`, `extension/sidepanel.html` (if CSS needed), `extension/panel-labels.js`, tests `test/panel-mcp.test.mjs`, `test/agent-session.test.mjs`, `test/panel-mcp-bridge.test.mjs`, `test/panel-stream.test.mjs`, `test/panel-labels.test.mjs`; docs `README.md`, `README.vi.md`, `CLAUDE.md`.
+
+**Interfaces:**
+- `parseMcpGetStatus(stdout: string): "connected" | "needs-auth" | "failed" | null` (export from `server/panel-mcp.js`) — `Connected` → connected; `Needs authentication` → needs-auth; `Failed` → failed; anything else → null. Input sample (real, 2026-12-17): lines `  Status: ✔ Connected` / `  Status: ! Needs authentication`.
+- `PanelMcpStore`: `setStatus(name: string, status: string|null): boolean` (returns true when it changed; status must match `/^[a-z][a-z-]{0,31}$/` else stored as `"unknown"`); `statusOf(name): string|null`; `list()` entries gain `status` (string|null). Statuses live in memory only.
+- `AgentSession` options: `mcpStatusOf: (name) => string|null` (default `() => null`) and `onMcpStatus: (servers: [{name,status}]) => void` (default no-op). `buildArgs()` builds the appended system prompt as `systemPrompt` + (when any snapshot server has a non-null, non-`connected` status) one Vietnamese paragraph listing them, exact shape:
+  `Các MCP server người dùng đã bật nhưng hiện không dùng được (bạn không có tool của chúng): <name> — <lý do>; <name> — <lý do>. Chỉ khi yêu cầu của người dùng cần đến một server trong số này, hãy nói rõ tên server, lý do và cách sửa: <cách sửa>. Đừng nhắc tới chúng khi không liên quan.`
+  Reasons: `needs-auth` → `cần đăng nhập`; `pending` → `chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)`; `missing` → `không khởi động được`; other → `không kết nối được (<status>)`. Fix text: `chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó`.
+  On `system/init`, call `onMcpStatus` once per turn with **every** `turnMcpNames` entry and its status (absent → `missing`) — connected included, so a server that recovered clears. Stop emitting the `mcp_status` event to the panel.
+- Bridge: `mcpStore` statuses updated from `onMcpStatus` and from a probe `probeMcpStatus(name)` that runs `<claudeBin> mcp get <name>` via `buildSpawn` with `cwd: PANEL_CWD`, 15 s timeout, output parsed with `parseMcpGetStatus` (timeout/error → no change). Probe when `mcp_set` newly enables a name, and once at startup for each enabled name. Whenever any status changes → broadcast `mcp_servers` to all panels. AgentSession receives `mcpStatusOf: (n) => mcpStore.statusOf(n)` only for protocol >= 3 panels (with the extras).
+- Panel: popover row shows `⚠ <reason>` (from new `ccLabels.mcpStatusReason(status)`, same reason strings as above; `null`/`connected` → nothing) and the row's `title` holds the fix text; `mcp_status` frames are ignored (no log line). Remove `mcpStatusText`.
+
+- [ ] Step 1: failing tests — parseMcpGetStatus on the two real samples + a failed sample + garbage; setStatus/statusOf/list status + invalid status → "unknown"; buildArgs system prompt contains the exact paragraph for `nexlev` needs-auth and NOT when all connected or status null; onMcpStatus gets `[{atlassian,connected},{nexlev,needs-auth}]` from an init line and no `mcp_status` event is emitted; bridge: with a shim `claude` that answers `mcp get` with the needs-auth sample, `mcp_set ["nexlev"]` → a later `mcp_servers` broadcast shows `nexlev.status === "needs-auth"`, and the next prompt's argv `--append-system-prompt` contains `nexlev — cần đăng nhập`; panel: a row with status needs-auth shows `cần đăng nhập`, and an `mcp_status` frame adds no log line.
+- [ ] Step 2: run → red. Step 3: implement. Step 4: green + sabotage (drop the "only when not connected" filter → prompt test red). Step 5: docs (README EN+VI, CLAUDE.md: replace the mcp_status-log description with the status cache / system prompt / popover behaviour and the measured "needs-auth contributes no tools" fact), lint, commit.
