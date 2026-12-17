@@ -45,6 +45,21 @@ check("a missing name never renders undefined",
   typeof ccLabels.stepLabel(undefined, "vi") === "string" && !ccLabels.stepLabel(undefined, "vi").includes("undefined"),
   ccLabels.stepLabel(undefined, "vi"));
 
+// --- MCP tools and warnings --------------------------------------------------
+
+check("a non-chrome MCP tool reads server · tool",
+  ccLabels.stepLabel("mcp__atlassian__getJiraIssue", "vi") === "atlassian · getJiraIssue", ccLabels.stepLabel("mcp__atlassian__getJiraIssue", "vi"));
+check("the same in English", ccLabels.stepLabel("mcp__atlassian__getJiraIssue", "en") === "atlassian · getJiraIssue");
+check("a tool name that itself contains double underscores keeps them",
+  ccLabels.stepLabel("mcp__srv__a__b", "vi") === "srv · a__b", ccLabels.stepLabel("mcp__srv__a__b", "vi"));
+check("chrome tools keep their old labels", ccLabels.stepLabel("read_page", "vi") === "Đọc trang");
+check("needs-auth tells the user what to run",
+  ccLabels.mcpStatusText("nexlev", "needs-auth") === "⚠ nexlev: cần đăng nhập — chạy /mcp trong Claude Code ở terminal", ccLabels.mcpStatusText("nexlev", "needs-auth"));
+check("missing means it never started",
+  ccLabels.mcpStatusText("nexlev", "missing") === "⚠ nexlev: không khởi động được", ccLabels.mcpStatusText("nexlev", "missing"));
+check("any other status is named",
+  ccLabels.mcpStatusText("nexlev", "failed") === "⚠ nexlev: không kết nối được (failed)", ccLabels.mcpStatusText("nexlev", "failed"));
+
 // --- subtitles ---------------------------------------------------------------
 
 check("a url is the subtitle when there is one", ccLabels.stepSubtitle({ url: "https://example.com" }) === "https://example.com", ccLabels.stepSubtitle({ url: "https://example.com" }));

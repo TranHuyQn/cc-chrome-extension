@@ -33,6 +33,9 @@ const updateTextEl = document.getElementById("updateText");
 const updateActionEl = document.getElementById("updateAction");
 const jumpEl = document.getElementById("jumpToBottom");
 const pickImageEl = document.getElementById("pickImage");
+const mcpWrapEl = document.getElementById("mcpWrap");
+const mcpBtnEl = document.getElementById("mcp");
+const mcpMenuEl = document.getElementById("mcpMenu");
 const imageInputEl = document.getElementById("imageInput");
 const trayEl = document.getElementById("tray");
 const trayCountEl = document.getElementById("trayCount");
@@ -79,7 +82,9 @@ let lastStateDetail = null;
 // The event shape this panel understands. The server still speaks the old one
 // to a panel that does not say this, because a bridge is upgraded by the
 // installer while the extension only changes when the user reloads it.
-const PROTOCOL = 2;
+//   3: the bridge may also send `mcp_status` (a chosen MCP server that did not
+//      connect). A panel that does not say 3 never receives it.
+const PROTOCOL = 3;
 
 // step id -> the row rendering it. Rows outlive their event: step_start creates
 // one, step_args fills its subtitle, step_end finishes it, and any of the three
@@ -394,6 +399,94 @@ async function waitForNewVersion(expected) {
   }
 }
 
+// The bridge's list: [{ name, type, supported, enabled }]. Rebuilt wholesale on
+// every `mcp_servers` frame, so there is no diffing to get wrong.
+let mcpServers = [];
+// name -> its checkbox, for the rows currently drawn.
+let mcpBoxes = new Map();
+
+function mcpEnabledCount() {
+  return mcpServers.filter((s) => s.enabled && s.supported).length;
+}
+
+function paintMcp() {
+  const n = mcpEnabledCount();
+  mcpBtnEl.textContent = n > 0 ? `MCP · ${n}` : "MCP";
+  paintMcpMenu();
+}
+
+function mcpNote(text) {
+  const el = document.createElement("div");
+  el.className = "mcp-note";
+  el.textContent = text;
+  return el;
+}
+
+// Built with createElement only -- server names and types come from the user's
+// own config file, but the panel never turns text into markup regardless.
+function paintMcpMenu() {
+  mcpMenuEl.textContent = "";
+  mcpBoxes = new Map();
+  if (!mcpServers.length) {
+    mcpMenuEl.appendChild(mcpNote("Chưa có MCP nào — thêm bằng `claude mcp add` trong terminal"));
+  }
+  for (const server of mcpServers) {
+    const row = document.createElement("label");
+    row.className = server.supported ? "mcp-row" : "mcp-row off";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !!server.enabled;
+    box.disabled = !server.supported;
+    box.addEventListener("change", onMcpToggle);
+    const name = document.createElement("span");
+    name.className = "mcp-name";
+    name.textContent = server.name;
+    const type = document.createElement("span");
+    type.className = "mcp-type";
+    type.textContent = server.supported ? server.type || "" : [server.type, "chưa hỗ trợ"].filter(Boolean).join(" · ");
+    row.append(box, name, type);
+    mcpMenuEl.appendChild(row);
+    mcpBoxes.set(server.name, box);
+  }
+  const foot = document.createElement("div");
+  foot.className = "mcp-foot";
+  foot.textContent = "Áp dụng từ tin nhắn kế tiếp";
+  mcpMenuEl.appendChild(foot);
+}
+
+// The whole set every time. The bridge REPLACES its enabled list with what it
+// is told, so sending only the toggled name would untick everything else.
+function onMcpToggle() {
+  const enabled = [];
+  for (const [name, box] of mcpBoxes) if (box.checked && !box.disabled) enabled.push(name);
+  mcpServers = mcpServers.map((s) => ({ ...s, enabled: s.supported && enabled.includes(s.name) }));
+  mcpBtnEl.textContent = enabled.length > 0 ? `MCP · ${enabled.length}` : "MCP";
+  send({ type: "mcp_set", enabled });
+}
+
+function closeMcpMenu() {
+  mcpMenuEl.hidden = true;
+}
+
+mcpBtnEl.addEventListener("click", () => {
+  if (!mcpMenuEl.hidden) {
+    closeMcpMenu();
+    return;
+  }
+  send({ type: "mcp_list" });
+  paintMcpMenu();
+  mcpMenuEl.hidden = false;
+});
+
+document.addEventListener("click", (event) => {
+  if (mcpMenuEl.hidden || mcpMenuEl.contains(event.target) || mcpBtnEl.contains(event.target)) return;
+  closeMcpMenu();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !mcpMenuEl.hidden) closeMcpMenu();
+});
+
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
@@ -657,6 +750,21 @@ function handle(msg) {
       // that bridge would accept the frame and drop the images without a word.
       serverFeatures = Array.isArray(msg.features) ? msg.features : [];
       pickImageEl.hidden = !serverFeatures.includes("images");
+      // Same rule for MCP: a bridge without the feature would ignore mcp_list
+      // and mcp_set, leaving a button that does nothing.
+      if (serverFeatures.includes("mcp")) {
+        mcpWrapEl.hidden = false;
+        mcpBtnEl.hidden = false;
+        paintMcp();
+        // Asked once here, not only on opening the popover, so the count on the
+        // button is right before the user ever looks inside.
+        send({ type: "mcp_list" });
+      } else {
+        mcpServers = [];
+        closeMcpMenu();
+        mcpWrapEl.hidden = true;
+        mcpBtnEl.hidden = true;
+      }
       if (!serverFeatures.includes("images") && attachments.length) clearAttachments();
       // "Phiên mới" and a model change both send `start` even while a turn is
       // running; the server disposes that AgentSession, and a disposed session
@@ -820,6 +928,21 @@ function handle(msg) {
         msg.ok
           ? `✓ Đã đưa vào phiên: ${msg.title || msg.url}`
           : `Không đưa được tab vào phiên: ${msg.error || "không rõ lý do"}`);
+      break;
+    case "mcp_servers":
+      // The live list, sent on request and also unprompted when another panel
+      // or ~/.claude.json changes it. Never journalled: it is the present state
+      // of the machine, not part of the conversation.
+      mcpServers = Array.isArray(msg.servers) ? msg.servers : [];
+      paintMcp();
+      break;
+    case "mcp_status":
+      // One warning per chosen server that did not connect. Journalled like the
+      // other system lines: it explains why a reply may be missing a tool, which
+      // is as true on a reopened panel as on the live one.
+      for (const server of Array.isArray(msg.servers) ? msg.servers : []) {
+        record({ type: "error-line", text: ccLabels.mcpStatusText(server.name, server.status) });
+      }
       break;
     case "error":
       // Same reasoning as attach_tab_result: a transport-level error about

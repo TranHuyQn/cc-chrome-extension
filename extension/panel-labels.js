@@ -66,11 +66,31 @@ window.ccLabels = (() => {
     return String(name ?? "").replace(/^mcp__chrome__/, "");
   }
 
+  // mcp__<server>__<tool> for any server other than the bridge's own. There is
+  // no per-tool wording to keep for these -- the panel cannot know what tools a
+  // user's servers will ever expose -- so the label is the two names as they are.
+  function externalMcpLabel(name) {
+    const m = /^mcp__(.+?)__(.+)$/.exec(String(name ?? ""));
+    if (!m || m[1] === "chrome") return null;
+    return `${m[1]} · ${m[2]}`;
+  }
+
   function stepLabel(name, locale) {
+    const external = externalMcpLabel(name);
+    if (external) return external;
     const key = bare(name);
     const entry = TOOL_LABELS[key];
     if (!entry) return key || "tool";
     return entry[locale] || entry.vi;
+  }
+
+  // One line per server that did not connect, from the bridge's `mcp_status`.
+  // Vietnamese only, like the connection errors: it is interface text, not part
+  // of the activity wording that follows the user's language.
+  function mcpStatusText(name, status) {
+    if (status === "needs-auth") return `⚠ ${name}: cần đăng nhập — chạy /mcp trong Claude Code ở terminal`;
+    if (status === "missing") return `⚠ ${name}: không khởi động được`;
+    return `⚠ ${name}: không kết nối được (${status})`;
   }
 
   function phaseLabel(phase, locale) {
@@ -137,5 +157,5 @@ window.ccLabels = (() => {
     return fallback;
   }
 
-  return { stepLabel, phaseLabel, stepSubtitle, formatSize, resultHeading, formatInput, detectLocale };
+  return { stepLabel, mcpStatusText, phaseLabel, stepSubtitle, formatSize, resultHeading, formatInput, detectLocale };
 })();
