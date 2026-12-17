@@ -10,7 +10,9 @@ import { dirname, basename } from "node:path";
 
 // A server name becomes the tool prefix `mcp__<name>`, so it has to be a plain
 // token. `chrome` is the key the panel's own config uses for this bridge.
-const NAME_RE = /^[A-Za-z0-9_-]+$/;
+// "__" is excluded as well: the CLI splits `mcp__<server>__<tool>` on it, so
+// `my__srv` would be read as server `my`, tool `srv`.
+const NAME_RE = /^(?!.*__)[A-Za-z0-9_-]+$/;
 // `__proto__`/`constructor`/`prototype` never name a real server and are hazardous as object keys.
 const RESERVED = new Set(["chrome", "__proto__", "constructor", "prototype"]);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -114,10 +116,10 @@ export class PanelMcpStore {
     });
   }
 
-  /** Keep only listed, supported names; persist; return the fresh list. */
+  /** Keep only listed, supported names; persist; return the fresh list. null (and no write) when claude.json is unreadable. */
   setEnabled(names) {
     const listable = this.#listable();
-    if (listable === null) return []; // nothing is known to be valid; do not overwrite the saved choice
+    if (listable === null) return null; // nothing is known to be valid; do not overwrite the saved choice
     const wanted = Array.isArray(names) ? names : [];
     const kept = [...new Set(wanted)].filter((n) => typeof n === "string" && listable.get(n)?.supported);
     this.#writeEnabled(kept);

@@ -28,7 +28,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { TokenStore } from "./tokens.js";
 import { AgentSession, claudeBinFromEnv } from "./agent.js";
-import { PanelMcpStore, readClaudeMcpServers } from "./panel-mcp.js";
+import { PanelMcpStore } from "./panel-mcp.js";
 import { isLoopbackHost, isLoopbackAddress, forwardedHeadersIn } from "./loopback.js";
 import { compareVersions, isValidTag, releaseUrls, parseChecksumFile, sha256File, reshapeToCheckout, isCacheFresh, buildRunnerSpawn, updateTaskName, LATEST_RELEASE_API } from "./updater.js";
 
@@ -1130,7 +1130,10 @@ async function mainHttp() {
         protocol: Number(msg.protocol) || 1,
         resuming,
         // Called once per turn, so a toggle made mid-turn only affects the next one.
-        extraMcpServers: () => mcpStore.enabledConfigs(),
+        // Only a panel that declared protocol 3 gets the user's servers: an older
+        // one has no MCP button, no status line and no way to untick, so handing
+        // it tools it cannot see or switch off would be a silent grant.
+        extraMcpServers: (Number(msg.protocol) || 1) >= 3 ? () => mcpStore.enabledConfigs() : () => ({}),
         onEvent: (event) => send(event),
         log,
       });
@@ -1206,12 +1209,11 @@ async function mainHttp() {
       if (!Array.isArray(msg.enabled) || !msg.enabled.every((n) => typeof n === "string")) {
         throw new Error("mcp_set cần 'enabled' là mảng tên server.");
       }
-      // An unreadable claude.json (mid-write, broken) says nothing about which
-      // servers exist: refuse rather than broadcast an empty list to every panel.
-      if (readClaudeMcpServers(MCP_CLAUDE_JSON) === null) {
-        throw new Error("Không đọc được ~/.claude.json — thử lại sau.");
-      }
-      broadcastMcpServers(mcpStore.setEnabled(msg.enabled));
+      // null = claude.json unreadable (mid-write, broken): it says nothing about
+      // which servers exist, so refuse rather than broadcast an empty list.
+      const updated = mcpStore.setEnabled(msg.enabled);
+      if (updated === null) throw new Error("Không đọc được ~/.claude.json — thử lại sau.");
+      broadcastMcpServers(updated);
       return;
     }
 

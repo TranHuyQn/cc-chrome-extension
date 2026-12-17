@@ -259,7 +259,10 @@ attached them.
   CVE-2024-27980) and `cmd` treats the JSON's `"` as quoting toggles. The mode
   is re-applied on every write because `writeFileSync`'s `mode` only applies at
   creation. Nothing prunes these files; they live in `PANEL_CWD`, which nothing
-  prunes either.
+  prunes either. Since the MCP-servers feature they also carry the ticked
+  servers' own credentials (e.g. `headers`) copied from `~/.claude.json`: still
+  mode 0600 and deleted on dispose, but a file is left behind, credentials
+  included, if the bridge is killed mid-turn.
 - Historical note, now moot: earlier versions had a second `stdio` mode
   bridge that ignored path routing entirely, so a hand-typed
   `ws://127.0.0.1:9876/ws?token=anything` would dial `/panel` on it and evict
@@ -567,7 +570,11 @@ attached them.
   extension only changes when the user reloads it in `chrome://extensions`, so
   the server still emits the pre-timeline `tool` event to anything that does not
   ask for 2, and `mcp_status` only to a panel that asks for 3 (`this.protocol >= 3`
-  in `server/agent.js`). Do not delete either branch. The opposite pairing is
+  in `server/agent.js`). Do not delete either branch. The same gate decides who
+  gets the user's MCP servers at all: `/panel`'s `start` handler passes
+  `extraMcpServers` only when the panel declared protocol >= 3, because an older
+  panel has no button, no status line and no way to untick them
+  (`test/panel-mcp-bridge.test.mjs`, "protocol 2 panel"). The opposite pairing is
   covered by a feature flag instead: the bridge advertises `features:
   ["images","mcp"]` and the panel hides its MCP button when `mcp` is absent.
 - **MCP servers in the panel are copied, not loaded.** `PanelMcpStore`

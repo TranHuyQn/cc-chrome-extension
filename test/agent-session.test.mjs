@@ -967,6 +967,7 @@ const initLine = {
     "evil,Bash": { type: "http", url: "https://e1" },
     "sp ace": { type: "http", url: "https://e2" },
     "": { type: "http", url: "https://e3" },
+    my__srv: { type: "http", url: "https://e4" },
     good_1: { type: "http", url: "https://ok" },
   }));
   const args = session.buildArgs();

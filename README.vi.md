@@ -537,7 +537,7 @@ tin nhắn kế tiếp; dòng hoạt động hiện chúng dưới dạng `serve
   danh sách và đầu mỗi lượt chat. Thêm/gỡ bằng `claude mcp add --scope user …` / `claude mcp remove --scope user …` thì vài giây
   sau popover tự có/mất, không cần restart. **Phải dùng `--scope user`**: không có cờ này thì
   `claude mcp add` mặc định `--scope local`, lưu server dưới project hiện tại trong `~/.claude.json`,
-  mà panel không đọc chỗ đó. Server bị gỡ cũng bị xoá khỏi danh sách đã tick; cài lại cùng
+  mà panel không đọc chỗ đó. File luôn là `~/.claude.json` trong thư mục home; `CLAUDE_CONFIG_DIR` tuỳ chỉnh không được theo. Server bị gỡ cũng bị xoá khỏi danh sách đã tick; cài lại cùng
   tên thì chưa tick. Server chỉ có trong cấu hình riêng của một project (scope local/project), hoặc đến từ plugin,
   không được liệt kê.
 - **Một danh sách cho tất cả.** Tập đã tick lưu ở bridge
@@ -704,9 +704,10 @@ chính máy này — Claude (agent) không có cách nào tự kích hoạt vi�
 - **Đánh đổi thật, không phải giả thuyết:** trong các bản nội bộ trước đây `take_screenshot` (chế độ mặc định, không `fullPage`) chụp được cả khi tab đó đang mở sẵn DevTools. Giờ thì không — DevTools (hay bất kỳ debugger nào khác) đã giữ tab đó thì `chrome.debugger.attach` thất bại và `take_screenshot` báo lỗi thay vì chụp, vì cách cũ để chụp được trong trường hợp đó (`chrome.tabs.update(...,{active:true})` rồi `captureVisibleTab`) chính là thứ đã cướp tab đang active của người dùng mà bản vá này xoá đi — không có đường quay lại nó. Đóng DevTools trên tab đó rồi thử lại.
 - **Mỗi MCP server bạn tick là thứ một trang web có thể lái Claude dùng.** Agent trong panel đọc nội dung
   trang (`get_page_text`, `read_page`, console), mà một trang có thể chứa chữ được viết để ra lệnh cho
-  model. Chỉ với tool trình duyệt thì thiệt hại giới hạn trong tab group của phiên; còn khi đã tick một
-  server Jira, GitHub hay tương tự, một chỉ thị chèn vào trang có thể khiến Claude gọi **bất kỳ tool nào
-  của server đó** — tạo/sửa issue, đọc repo riêng tư — **mà không hỏi bạn**, vì panel chạy headless và
+  model. Ngay cả chỉ với tool trình duyệt, `navigate` tới được mọi URL, nên những gì model đã đọc có thể bị gửi
+  ra một trang do kẻ tấn công chọn. Khi đã tick một server, một chỉ thị chèn vào trang có thể khiến Claude
+  gọi **bất kỳ tool nào của server đó**: đọc repo riêng tư rồi mang dữ liệu ra ngoài qua `navigate`, hoặc
+  — với server có quyền ghi — tạo/sửa issue, file — **mà không hỏi bạn**, vì panel chạy headless và
   không hiện được hộp xin quyền. Chỉ tick server mà bạn chấp nhận để một trang web tác động, và bỏ tick
   khi dùng xong. Bridge không bao giờ gửi URL, header hay credential của server sang panel: danh sách chỉ
   mang tên, loại transport, trạng thái hỗ trợ và đã tick hay chưa — không gì khác, còn cấu hình server đến tiến trình `claude` con qua đúng file `600` như

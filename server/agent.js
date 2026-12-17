@@ -393,7 +393,8 @@ export class AgentSession {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out = {};
     for (const [name, entry] of Object.entries(raw)) {
-      if (name === "chrome" || !/^[A-Za-z0-9_-]+$/.test(name)) continue;
+      // "__" would make `mcp__a__b` ambiguous: the CLI reads it as server `a`, tool `b`.
+      if (name === "chrome" || name.includes("__") || !/^[A-Za-z0-9_-]+$/.test(name)) continue;
       out[name] = entry;
     }
     return out;

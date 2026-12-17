@@ -105,7 +105,7 @@ async function waitForHealth() {
 let ext = null;
 function cleanup() {
   try { ext?.close(); } catch { /* ignore */ }
-  try { panelA?.close(); panelB?.close(); } catch { /* ignore */ }
+  try { panelA?.close(); panelB?.close(); panelC?.close(); } catch { /* ignore */ }
   server.kill();
   try { rmSync(workdir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
@@ -130,6 +130,7 @@ function openPanel() {
 
 let panelA = null;
 let panelB = null;
+let panelC = null;
 try {
   check("server came up", await waitForHealth(), serverLog.join(""));
 
@@ -203,6 +204,28 @@ try {
   check("--mcp-config file has github and chrome", !!cfg.mcpServers?.github && !!cfg.mcpServers?.chrome, JSON.stringify(Object.keys(cfg.mcpServers || {})));
   check("stdio server never reaches --mcp-config", !cfg.mcpServers?.local);
   check("no secret in argv", !JSON.stringify(argv).includes(SECRET_TOKEN) && !JSON.stringify(argv).includes(SECRET_URL));
+
+  // A panel that never declared protocol 3 (an extension nobody reloaded, e.g. a
+  // second Chrome profile) has no MCP button, no warnings and no way to untick:
+  // it must not inherit the ticked servers from the other panels.
+  rmSync(argvLog, { force: true });
+  rmSync(configLog, { force: true });
+  panelC = openPanel();
+  await panelC.waitFor((f) => f.type === "hello");
+  panelC.send({ type: "start", sessionId: null, model: "sonnet", protocol: 2 });
+  await panelC.waitFor((f) => f.type === "ready");
+  panelC.send({ type: "prompt", text: "xin chào" });
+  const endC = await panelC.waitFor((f) => f.type === "turn_end", 20000);
+  check("protocol 2 panel: turn ends ok", endC?.ok === true, JSON.stringify(endC) + serverLog.join(""));
+  const argvC = existsSync(argvLog) ? JSON.parse(readFileSync(argvLog, "utf8")) : [];
+  const allowedC = argvC[argvC.indexOf("--allowedTools") + 1] || "";
+  check("protocol 2 panel: --allowedTools has no mcp__github",
+    allowedC.split(",").includes("mcp__chrome") && !allowedC.includes("github"), allowedC);
+  const cfgC = existsSync(configLog) ? JSON.parse(readFileSync(configLog, "utf8")) : {};
+  check("protocol 2 panel: --mcp-config has only chrome",
+    JSON.stringify(Object.keys(cfgC.mcpServers || {})) === '["chrome"]', JSON.stringify(Object.keys(cfgC.mcpServers || {})));
+  check("protocol 2 panel: no secret reaches the config file", !JSON.stringify(cfgC).includes(SECRET_TOKEN));
+  panelC.close();
 
   // claude.json loses github -> both panels are told, without any request.
   const m2A = panelA.frames.length;

@@ -559,7 +559,7 @@ server and Claude can call its tools in the next message; the activity timeline 
   `claude mcp add --scope user …` / `claude mcp remove --scope user …` and it appears in (or
   disappears from) the popover within a few seconds, no restart. **Use `--scope user`**: without it
   `claude mcp add` defaults to `--scope local`, which stores the server under the current project in
-  `~/.claude.json`, and the panel does not read that. A server you remove is also dropped from your ticked list; adding it back later starts
+  `~/.claude.json`, and the panel does not read that. The file is always `~/.claude.json` in your home directory; a custom `CLAUDE_CONFIG_DIR` is not followed. A server you remove is also dropped from your ticked list; adding it back later starts
   unticked. Servers that only exist in a project's own config (local or project scope), or that come from a
   plugin, are not listed.
 - **One list for everything.** The ticked set is stored on the bridge
@@ -758,10 +758,11 @@ server address) → **Lưu & kết nối lại** (Save & reconnect).
   on that tab and try again.
 - **Every MCP server you tick is something a web page can steer Claude into using.** The panel agent
   reads page content (`get_page_text`, `read_page`, console output), and a page can contain text
-  written to instruct the model. With the browser tools alone the damage is bounded to the session's
-  tab group; with a Jira, GitHub or similar server ticked, an injected instruction can make Claude
-  call **any tool of that server** — create or edit issues, read private repositories — **without
-  asking you first**, because the panel runs headless and cannot show a permission prompt. Tick only
+  written to instruct the model. Even with the browser tools alone, `navigate` can reach any URL, so
+  whatever the model has read can be sent out to a page of an attacker's choosing. With a server ticked,
+  an injected instruction can make Claude call **any tool of that server**: read private repositories and
+  then carry what it found out through `navigate`, or, on a write-capable server, create or edit issues
+  and files — **without asking you first**, because the panel runs headless and cannot show a permission prompt. Tick only
   servers you would accept a web page influencing, and untick them when you are done. The bridge
   never sends a server's URL, headers or credentials to the panel: the list carries each server's
   name, transport type, whether it is supported and whether it is ticked — nothing else, and the server entries reach the child `claude` through the same `600` file

@@ -32,6 +32,7 @@ const fixture = () => ({
     chrome: { type: "http", url: "https://example.com/mcp" },
     "chrome-profile2": { type: "http", url: `http://127.0.0.1:${PORT}/mcp` },
     "bad name": { type: "http", url: "https://example.com/other" },
+    my__srv: { type: "http", url: "https://example.com/double" },
   },
 });
 const writeFixture = (obj) => writeFileSync(claudeJsonPath, typeof obj === "string" ? obj : JSON.stringify(obj));
@@ -70,7 +71,7 @@ try {
   writeFixture(fixture());
   check("readClaudeMcpServers: returns the mcpServers map",
     same(Object.keys(readClaudeMcpServers(claudeJsonPath)).sort(),
-      ["atlassian", "bad name", "chrome", "chrome-profile2", "firefox", "github"]));
+      ["atlassian", "bad name", "chrome", "chrome-profile2", "firefox", "github", "my__srv"]));
 
   // ---- list --------------------------------------------------------------
   let store = makeStore();
@@ -88,6 +89,8 @@ try {
   check("list: does not create the enabled file", !existsSync(enabledPath));
   const sig0 = store.signature();
   check("signature: stable across instances", sig0 === makeStore().signature());
+
+  check("list: a name containing '__' is not offered", !store.list().some((s) => s.name === "my__srv"));
 
   // ---- setEnabled --------------------------------------------------------
   const after = store.setEnabled(["github", "firefox", "nope"]);
@@ -176,7 +179,7 @@ try {
   check("broken claude.json: list() is empty", same(store.list(), []));
   check("broken claude.json: enabled file untouched", readFileSync(enabledPath, "utf8") === before);
   check("broken claude.json: enabledConfigs() is {}", same(store.enabledConfigs(), {}));
-  check("broken claude.json: setEnabled() leaves the file alone", same(store.setEnabled(["github"]), []) && readFileSync(enabledPath, "utf8") === before);
+  check("broken claude.json: setEnabled() returns null and leaves the file alone", store.setEnabled(["github"]) === null && readFileSync(enabledPath, "utf8") === before);
   writeFixture(fixture());
   check("recovered claude.json: choice survived", store.list().filter((s) => s.enabled).map((s) => s.name).join() === "atlassian,github");
 
