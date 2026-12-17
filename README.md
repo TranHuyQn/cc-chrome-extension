@@ -546,6 +546,41 @@ limitation; see [Security notes](#security-notes). If you run the bridge by hand
 `CC_CHROME_HOST` set to something other than `127.0.0.1`/`::1`, the panel is off entirely — there is
 no flag that turns it back on, see "What the panel cannot do".
 
+### Choosing MCP servers for the chat
+
+By default the panel agent has only the browser tools. The **MCP** button in the panel header (it reads **MCP · n** once
+n servers are ticked; shown only when the bridge is new enough to support it) opens a list of the MCP servers you already
+have in Claude Code, so you can let the chat use some of them too — Jira, GitHub and so on. Tick a
+server and Claude can call its tools in the next message; the activity timeline shows them as
+`server · tool`.
+
+- **Where the list comes from.** The top-level `mcpServers` of `~/.claude.json`, read each time the
+  list is shown and at the start of every chat turn. Add or remove one with `claude mcp add` /
+  `claude mcp remove` and it appears in (or disappears from) the popover within a few seconds, no
+  restart. A server you remove is also dropped from your ticked list; adding it back later starts
+  unticked. Servers that only exist in a project's own config, or that come from a plugin, are not
+  listed.
+- **One list for everything.** The ticked set is stored on the bridge
+  (`~/.cc-chrome-bridge/panel/panel-mcp.json`, mode `600`), not in the browser, so every window and
+  every Chrome profile connected to the same bridge shows the same ticks and updates the moment one
+  of them changes.
+- **Takes effect on the next message.** A turn that is already running keeps the servers it started
+  with.
+- **HTTP and SSE servers only.** A server started as a local command (stdio — for example a
+  `npx …` server) is listed greyed out as "chưa hỗ trợ" (not supported yet) and cannot be ticked. The
+  bridge's own `chrome` entry, and any server whose URL points back at this bridge, are never listed.
+- **Warnings.** If a ticked server cannot be used on a turn, the log gets a `⚠` line naming it: it
+  needs you to sign in (run `/mcp` in Claude Code in a terminal — the panel cannot sign you in),
+  it did not start, or it could not connect.
+- **You need a recent Claude Code CLI.** Older versions do not wait for MCP servers to finish
+  connecting in headless (`-p`) mode, so a ticked server is reported as `pending` and Claude never
+  gets its tools. Measured: 2.1.197 does this, 2.1.351 does not. If ticking a server only ever gives
+  you a `pending` warning, update `claude`.
+
+Your other MCP servers are still **not** loaded into the panel on their own — the panel keeps its
+`--strict-mcp-config` and `--setting-sources project` isolation, and the bridge hands the spawned
+`claude` only the servers you ticked. Read [Security notes](#security-notes) before ticking one.
+
 ### What the panel cannot do
 
 Stated plainly, so there is no misunderstanding:
@@ -555,7 +590,8 @@ Stated plainly, so there is no misunderstanding:
   [Per-session tab groups](#per-session-tab-groups)). To have it work on the page you have open,
   click **Đưa tab này vào phiên** (Add this tab to the session) inside the panel.
 - **The panel agent cannot read or write any file on your machine** — it runs with `--tools ""`, so
-  it has only the browser-control tools (`mcp__chrome`).
+  it has only the browser-control tools (`mcp__chrome`) plus the tools of any MCP servers you ticked
+  (see [Choosing MCP servers for the chat](#choosing-mcp-servers-for-the-chat)).
 - **The panel agent does not see any of your plugins or cross-project memory** — the `claude`
   process the server spawns for each chat turn runs with `--setting-sources project`, which removes
   user-level configuration (`~/.claude/settings.json`) from the session entirely. This is deliberate:
@@ -718,6 +754,16 @@ server address) → **Lưu & kết nối lại** (Save & reconnect).
   case (`chrome.tabs.update(...,{active:true})` followed by `captureVisibleTab`) is precisely what
   stole the user's active tab, and this fix removed it — there is no going back to it. Close DevTools
   on that tab and try again.
+- **Every MCP server you tick is something a web page can steer Claude into using.** The panel agent
+  reads page content (`get_page_text`, `read_page`, console output), and a page can contain text
+  written to instruct the model. With the browser tools alone the damage is bounded to the session's
+  tab group; with a Jira, GitHub or similar server ticked, an injected instruction can make Claude
+  call **any tool of that server** — create or edit issues, read private repositories — **without
+  asking you first**, because the panel runs headless and cannot show a permission prompt. Tick only
+  servers you would accept a web page influencing, and untick them when you are done. The bridge
+  never sends a server's URL, headers or credentials to the panel: the list carries names and
+  transport types only, and the server entries reach the child `claude` through the same `600` file
+  as the token below.
 - **The panel's MCP token travels through a file, not through argv.** `AgentSession.mcpConfigPath()`
   writes the `--mcp-config` content (including `Authorization: Bearer <token>`) into
   `.mcp-config-<sessionId>.json` under `~/.cc-chrome-bridge/panel`, `chmod 600`, and passes only that

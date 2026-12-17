@@ -526,6 +526,36 @@ không phải giới hạn tạm thời, xem [Lưu ý bảo mật](#lưu-ý-bả
 đặt `CC_CHROME_HOST` khác `127.0.0.1`/`::1` khi chạy tay, khung chat tắt hẳn — không có cờ nào bật lại được, xem mục "Khung chat
 không làm được gì".
 
+### Chọn MCP server cho khung chat
+
+Mặc định agent trong panel chỉ có các tool trình duyệt. Nút **MCP** ở thanh trên của panel (thành **MCP · n** khi đã tick n
+server; chỉ hiện khi bridge đủ mới để hỗ trợ) mở danh sách các MCP server bạn đã có trong Claude Code, để bạn cho phép
+chat dùng thêm một số trong đó — Jira, GitHub... Tick một server là Claude gọi được tool của nó từ
+tin nhắn kế tiếp; dòng hoạt động hiện chúng dưới dạng `server · tool`.
+
+- **Danh sách lấy từ đâu.** Khoá `mcpServers` cấp cao nhất của `~/.claude.json`, đọc lại mỗi lần hiện
+  danh sách và đầu mỗi lượt chat. Thêm/gỡ bằng `claude mcp add` / `claude mcp remove` thì vài giây sau
+  popover tự có/mất, không cần restart. Server bị gỡ cũng bị xoá khỏi danh sách đã tick; cài lại cùng
+  tên thì chưa tick. Server chỉ có trong cấu hình riêng của một project, hoặc đến từ plugin, không được
+  liệt kê.
+- **Một danh sách cho tất cả.** Tập đã tick lưu ở bridge
+  (`~/.cc-chrome-bridge/panel/panel-mcp.json`, mode `600`), không lưu trong trình duyệt — nên mọi cửa
+  sổ và mọi Chrome profile nối cùng một bridge thấy cùng các dấu tick, và cập nhật ngay khi một bên đổi.
+- **Có hiệu lực từ tin nhắn kế tiếp.** Lượt đang chạy giữ nguyên bộ server nó đã khởi động.
+- **Chỉ hỗ trợ server HTTP và SSE.** Server chạy bằng lệnh cục bộ (stdio — ví dụ server `npx …`) vẫn
+  được liệt kê nhưng bị mờ, ghi "chưa hỗ trợ", và không tick được. Mục `chrome` của chính bridge, và
+  mọi server có URL trỏ về chính bridge này, không bao giờ xuất hiện.
+- **Cảnh báo.** Nếu server đã tick không dùng được trong một lượt, log hiện dòng `⚠` kèm tên: cần đăng
+  nhập (chạy `/mcp` trong Claude Code ở terminal — panel không đăng nhập hộ được), không khởi động
+  được, hoặc không kết nối được.
+- **Cần Claude Code CLI bản mới.** Bản cũ không đợi MCP server kết nối xong ở chế độ headless (`-p`),
+  nên server đã tick báo `pending` và Claude không bao giờ có tool của nó. Đã đo: 2.1.197 bị như vậy,
+  2.1.351 thì không. Nếu tick server mà chỉ nhận cảnh báo `pending`, hãy cập nhật `claude`.
+
+Các MCP server khác của bạn vẫn **không** tự nạp vào panel — panel giữ nguyên cô lập
+`--strict-mcp-config` và `--setting-sources project`, bridge chỉ trao cho tiến trình `claude` con đúng
+những server bạn đã tick. Đọc [Lưu ý bảo mật](#lưu-ý-bảo-mật) trước khi tick.
+
 ### Khung chat không làm được gì
 
 Nói thẳng để khỏi hiểu nhầm:
@@ -535,7 +565,8 @@ Nói thẳng để khỏi hiểu nhầm:
   tab theo phiên](#nhóm-tab-theo-phiên)). Muốn nó làm việc trên trang đang mở,
   bấm **Đưa tab này vào phiên** ngay trong khung chat.
 - **Agent trong panel không đọc/ghi được file nào trên máy** — chạy với
-  `--tools ""`, chỉ có đúng các tool điều khiển trình duyệt (`mcp__chrome`).
+  `--tools ""`, chỉ có các tool điều khiển trình duyệt (`mcp__chrome`) cùng tool của những MCP server
+  bạn đã tick (xem [Chọn MCP server cho khung chat](#chọn-mcp-server-cho-khung-chat)).
 - **Agent trong panel không thấy plugin hay ký ức chéo project nào của bạn**
   — tiến trình `claude` mà server spawn cho mỗi lượt chat chạy với cờ
   `--setting-sources project`, loại hẳn cấu hình cấp người dùng
@@ -669,6 +700,15 @@ chính máy này — Claude (agent) không có cách nào tự kích hoạt vi�
 - Extension có quyền `<all_urls>` + `debugger` (giống extension gốc của Anthropic) — nhưng khác với bản gốc, mọi tool bị giới hạn trong tab group của phiên (xem [Nhóm tab theo phiên](#nhóm-tab-theo-phiên)): Claude chỉ thao tác được trên tab **đang nằm trong nhóm đó**, kể cả tab đã đăng nhập, chứ không phải mọi trang đang mở trong Chrome. Kéo một tab vào nhóm là tự tay cấp quyền đó cho nó. Khuyến nghị dùng một Chrome profile riêng cho automation nếu không muốn Claude đụng vào tài khoản cá nhân. Quyền `tabGroups` chỉ dùng để tạo/quản lý nhóm này, không mở rộng thêm gì Claude thấy được.
 - Khi tool dùng debugger API (`take_screenshot` — **mọi lần chụp, không chỉ `fullPage`** —, eval, phím, console, network), Chrome hiện thanh thông báo *"... started debugging this browser"* — bình thường, đừng bấm Cancel khi đang chạy.
 - **Đánh đổi thật, không phải giả thuyết:** trong các bản nội bộ trước đây `take_screenshot` (chế độ mặc định, không `fullPage`) chụp được cả khi tab đó đang mở sẵn DevTools. Giờ thì không — DevTools (hay bất kỳ debugger nào khác) đã giữ tab đó thì `chrome.debugger.attach` thất bại và `take_screenshot` báo lỗi thay vì chụp, vì cách cũ để chụp được trong trường hợp đó (`chrome.tabs.update(...,{active:true})` rồi `captureVisibleTab`) chính là thứ đã cướp tab đang active của người dùng mà bản vá này xoá đi — không có đường quay lại nó. Đóng DevTools trên tab đó rồi thử lại.
+- **Mỗi MCP server bạn tick là thứ một trang web có thể lái Claude dùng.** Agent trong panel đọc nội dung
+  trang (`get_page_text`, `read_page`, console), mà một trang có thể chứa chữ được viết để ra lệnh cho
+  model. Chỉ với tool trình duyệt thì thiệt hại giới hạn trong tab group của phiên; còn khi đã tick một
+  server Jira, GitHub hay tương tự, một chỉ thị chèn vào trang có thể khiến Claude gọi **bất kỳ tool nào
+  của server đó** — tạo/sửa issue, đọc repo riêng tư — **mà không hỏi bạn**, vì panel chạy headless và
+  không hiện được hộp xin quyền. Chỉ tick server mà bạn chấp nhận để một trang web tác động, và bỏ tick
+  khi dùng xong. Bridge không bao giờ gửi URL, header hay credential của server sang panel: danh sách chỉ
+  mang tên và loại transport, còn cấu hình server đến tiến trình `claude` con qua đúng file `600` như
+  token ở dưới.
 - **Token MCP của khung chat đi qua một file, không qua argv.** `AgentSession.mcpConfigPath()` ghi `--mcp-config` (kèm `Authorization: Bearer <token>`) vào `.mcp-config-<sessionId>.json` trong `~/.cc-chrome-bridge/panel`, `chmod 600`, rồi chỉ truyền đúng **đường dẫn** đó vào dòng lệnh `claude` con — bản thân token không nằm trong argv nữa. Trước 1.0.0 nó từng là JSON ghi thẳng vào tham số, đọc được bằng `ps`/`/proc/<pid>/cmdline` trong suốt vòng đời tiến trình con; đổi sang file còn giải quyết luôn việc spawn trên Windows, nơi `cmd.exe` diễn giải lại dấu `"` bên trong JSON đó. Rủi ro còn lại: quyền `600` được set lại ở **mọi lần ghi** vì `mode` của `writeFileSync` chỉ áp dụng lúc tạo file; `dispose()` xoá file khi phiên kết thúc bình thường, nhưng bridge bị kill thẳng tay thì `dispose()` không chạy — file có thể tồn lại trên đĩa, và đó là lý do `uninstall.sh` quét dọn `.mcp-config-*.json` còn sót trong `panel/`.
 - **`install.sh` cũng đưa token vào argv, đúng một lần, khi đăng ký MCP server.** Bước `claude mcp add ... --header "Authorization: Bearer <token>"` truyền token thẳng vào dòng lệnh của tiến trình `claude` con, nên user local khác đọc được bằng `ps`/`/proc/<pid>/cmdline` trong suốt vòng đời lệnh đó. Cùng loại đánh đổi có chủ ý như trên, chỉ khác là vòng đời ngắn (một lệnh, không phải mỗi lượt chat) — và cũng chỉ trên chính máy vốn đã giữ token trong `~/.ccchrome.json`.
 
