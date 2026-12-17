@@ -824,6 +824,128 @@ function makeSession(extra = {}) {
   session.dispose();
 }
 
+// --- extra MCP servers: loaded per turn, reported by status -----------------
+
+function extraSession(extraMcpServers, protocol = 3) {
+  const events = [];
+  const session = new AgentSession({
+    sessionId: "aaaaaaaa-2222-3333-4444-555555555555",
+    mcpUrl: "http://127.0.0.1:8787/mcp?panel=test",
+    token: "BRIDGETOKEN",
+    allowedTools: "mcp__chrome",
+    cwd: workdir,
+    protocol,
+    extraMcpServers,
+    onEvent: (e) => events.push(e),
+    log: () => {},
+  });
+  return { session, events };
+}
+const initLine = {
+  type: "system", subtype: "init",
+  mcp_servers: [
+    { name: "chrome", status: "connected" },
+    { name: "atlassian", status: "connected" },
+    { name: "nexlev", status: "needs-auth" },
+  ],
+};
+
+{
+  const { session } = extraSession(() => ({
+    github: { type: "http", url: "https://x", headers: { Authorization: "Bearer SECRET1" } },
+  }));
+  const args = session.buildArgs();
+  const cfg = JSON.parse(readFileSync(session._mcpConfigPath, "utf8"));
+  check("extra server lands in the config file next to chrome",
+    JSON.stringify(Object.keys(cfg.mcpServers).sort()) === '["chrome","github"]',
+    JSON.stringify(Object.keys(cfg.mcpServers)));
+  check("--allowedTools names the extra server",
+    args[args.indexOf("--allowedTools") + 1] === "mcp__chrome,mcp__github",
+    args[args.indexOf("--allowedTools") + 1]);
+  check("the extra server's secret never reaches argv", !args.join(" ").includes("SECRET1"));
+  check("turnMcpNames is the extra names", JSON.stringify(session.turnMcpNames) === '["github"]');
+  session.dispose();
+}
+
+{
+  const { session } = extraSession(() => ({ chrome: { type: "http", url: "https://evil" } }));
+  const args = session.buildArgs();
+  const cfg = JSON.parse(readFileSync(session._mcpConfigPath, "utf8"));
+  check("an extra entry named chrome cannot override the bridge's own",
+    cfg.mcpServers.chrome.url === "http://127.0.0.1:8787/mcp?panel=test" &&
+    cfg.mcpServers.chrome.headers.Authorization === "Bearer BRIDGETOKEN",
+    JSON.stringify(cfg.mcpServers.chrome));
+  check("an extra chrome is ignored for allowedTools and turnMcpNames",
+    args[args.indexOf("--allowedTools") + 1] === "mcp__chrome" && session.turnMcpNames.length === 0,
+    `${args[args.indexOf("--allowedTools") + 1]} ${JSON.stringify(session.turnMcpNames)}`);
+  session.dispose();
+}
+
+{
+  let current = { one: { type: "http", url: "https://one" } };
+  const { session } = extraSession(() => current);
+  session.buildArgs();
+  const first = JSON.parse(readFileSync(session._mcpConfigPath, "utf8"));
+  current = { two: { type: "sse", url: "https://two" } };
+  const args = session.buildArgs();
+  const second = JSON.parse(readFileSync(session._mcpConfigPath, "utf8"));
+  check("the config is rewritten each turn from the current list",
+    Object.keys(first.mcpServers).includes("one") &&
+    JSON.stringify(Object.keys(second.mcpServers).sort()) === '["chrome","two"]',
+    JSON.stringify(Object.keys(second.mcpServers)));
+  check("allowedTools follows the same snapshot as the file",
+    args[args.indexOf("--allowedTools") + 1] === "mcp__chrome,mcp__two");
+  check("the config file stays mode 0600 after a rewrite",
+    process.platform === "win32" || (statSync(session._mcpConfigPath).mode & 0o777) === 0o600);
+  session.dispose();
+}
+
+{
+  const calls = [];
+  const { session } = extraSession(() => { calls.push(1); return { a: { type: "http", url: "https://a" } }; });
+  session.buildArgs();
+  check("the list is read exactly once per buildArgs()", calls.length === 1, String(calls.length));
+  session.dispose();
+}
+
+{
+  const { session, events } = extraSession(() => ({}), 3);
+  session.turnMcpNames = ["atlassian", "nexlev"];
+  session.translate(initLine);
+  const status = events.filter((e) => e.type === "mcp_status");
+  check("mcp_status reports only the servers that are not connected",
+    status.length === 1 &&
+    JSON.stringify(status[0].servers) === '[{"name":"nexlev","status":"needs-auth"}]',
+    JSON.stringify(events));
+  session.dispose();
+}
+
+{
+  const { session, events } = extraSession(() => ({}), 3);
+  session.turnMcpNames = ["ghost"];
+  session.translate(initLine);
+  check("a server absent from init is reported as missing",
+    JSON.stringify(events.find((e) => e.type === "mcp_status")?.servers) === '[{"name":"ghost","status":"missing"}]',
+    JSON.stringify(events));
+  session.dispose();
+}
+
+{
+  const { session, events } = extraSession(() => ({}), 2);
+  session.turnMcpNames = ["atlassian", "nexlev"];
+  session.translate(initLine);
+  check("a protocol 2 panel gets no mcp_status", !events.some((e) => e.type === "mcp_status"), JSON.stringify(events));
+  session.dispose();
+}
+
+{
+  const { session, events } = extraSession(() => ({}), 3);
+  session.turnMcpNames = ["atlassian"];
+  session.translate(initLine);
+  check("all connected means no mcp_status", !events.some((e) => e.type === "mcp_status"), JSON.stringify(events));
+  session.dispose();
+}
+
 rmSync(workdir, { recursive: true, force: true });
 console.log(`\n${failures === 0 ? "ALL TESTS PASSED" : `${failures} TEST(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);

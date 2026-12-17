@@ -173,6 +173,12 @@ export class AgentSession {
     // step events instead. A bridge is upgraded independently of the extension,
     // so both have to keep working.
     protocol = 1,
+    // The user's own MCP servers the panel has switched on, as raw
+    // `{ name: entry }` config. A function rather than a value so every turn
+    // sees the current list; AgentSession deliberately knows nothing about
+    // where it comes from. Entries hold secrets (headers), so they only ever
+    // go into the 0600 config file, never argv or an emitted event.
+    extraMcpServers = () => ({}),
     claudeBin = "claude",
     // Overridable so a test can point at a fixture instead of whatever the
     // machine running the suite happens to have configured.
@@ -190,6 +196,10 @@ export class AgentSession {
     this.cwd = cwd;
     this.systemPrompt = systemPrompt;
     this.protocol = protocol;
+    this.extraMcpServers = extraMcpServers;
+    // Names of the extra servers this turn was started with (set by
+    // buildArgs()), so the `init` line can be checked against what was asked.
+    this.turnMcpNames = [];
     this.claudeBin = claudeBin;
     this.userSettingsPath = userSettingsPath;
     this.claudeArgsPrefix = claudeArgsPrefix;
@@ -315,15 +325,19 @@ export class AgentSession {
   // other local user for the child's lifetime. A 0600 file in the session's
   // own cwd has neither problem.
   //
-  // Written once per session and reused: `claude` reads it at startup on every
-  // turn, so it has to outlive the first child.
-  mcpConfigPath() {
-    if (this._mcpConfigPath) return this._mcpConfigPath;
+  // Rewritten on every call (one per turn): the list of extra servers can
+  // change between two messages, and `claude` reads the file at startup. The
+  // path stays fixed so dispose() can delete it and a turn already running is
+  // never affected by a later rewrite. `extra` lets buildArgs() pass in the one
+  // snapshot it also uses for --allowedTools.
+  mcpConfigPath(extra = this.extraMcpServers()) {
     const file = join(this.cwd, `.mcp-config-${this.sessionId || "panel"}.json`);
     writeFileSync(
       file,
       JSON.stringify({
         mcpServers: {
+          ...extra,
+          // Last, so no extra entry can replace the bridge's own.
           chrome: {
             type: "http",
             url: this.mcpUrl,
@@ -362,6 +376,11 @@ export class AgentSession {
   }
 
   buildArgs() {
+    // One snapshot per turn, shared by the config file, --allowedTools and
+    // turnMcpNames, so the three can never disagree.
+    const extra = this.extraMcpServers() || {};
+    this.turnMcpNames = Object.keys(extra).filter((name) => name !== "chrome").sort();
+    const allowedTools = [this.allowedTools, ...this.turnMcpNames.map((n) => `mcp__${n}`)].join(",");
     const args = [
       ...this.claudeArgsPrefix,
       "-p",
@@ -383,11 +402,11 @@ export class AgentSession {
       // that flag only pins the *MCP* config; it does nothing about plugins,
       // hooks, or any other user-level setting.
       "--setting-sources", "project",
-      "--mcp-config", this.mcpConfigPath(),
+      "--mcp-config", this.mcpConfigPath(extra),
       // Every built-in tool off: this agent has no business reading or writing
       // the user's filesystem, and the browser tools all arrive over MCP.
       "--tools", "",
-      "--allowedTools", this.allowedTools,
+      "--allowedTools", allowedTools,
     ];
     // Only for a turn that actually carries an image. The text path writes the
     // prompt and closes stdin; stream-json inverts that (measured -- see the
@@ -413,6 +432,7 @@ export class AgentSession {
     this.steps.clear();
     this.phase = null;
     this.lastStderrLine = null;
+    this.mcpStatusSent = false;
     this.emit({ type: "turn_start" });
 
     // Checked before spawning, not left to the spawn's own error. A missing
@@ -574,6 +594,21 @@ export class AgentSession {
         // measured twice, ultrathink included. The only information here is
         // that thinking is happening at all, so that is all that is reported.
         this.setPhase("thinking");
+      }
+      return;
+    }
+    if (event.type === "system" && event.subtype === "init") {
+      // Panels from protocol 3 on show which of their extra servers failed to
+      // connect. Anything but "connected" is passed through verbatim
+      // (`needs-auth`, `failed`, `pending` on older CLIs); a name the CLI did
+      // not list at all is "missing".
+      if (this.protocol >= 3 && this.turnMcpNames.length && !this.mcpStatusSent) {
+        this.mcpStatusSent = true;
+        const reported = new Map((event.mcp_servers || []).map((s) => [s?.name, s?.status]));
+        const servers = this.turnMcpNames
+          .map((name) => ({ name, status: reported.get(name) ?? "missing" }))
+          .filter((s) => s.status !== "connected");
+        if (servers.length) this.emit({ type: "mcp_status", servers });
       }
       return;
     }
