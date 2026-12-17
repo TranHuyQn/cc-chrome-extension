@@ -72,7 +72,7 @@ try {
   }
   check("list: does not create the enabled file", !existsSync(enabledPath));
   const sig0 = store.signature();
-check("signature: stable across instances", sig0 === makeStore().signature());
+  check("signature: stable across instances", sig0 === makeStore().signature());
 
   // ---- setEnabled --------------------------------------------------------
   const after = store.setEnabled(["github", "firefox", "nope"]);
@@ -108,6 +108,51 @@ check("signature: stable across instances", sig0 === makeStore().signature());
   check("list: prunes it from the enabled file", same(readEnabled(), { enabled: [] }), JSON.stringify(readEnabled()));
   writeFixture(fixture());
   check("list: a re-added server is NOT silently re-enabled", store.list().find((s) => s.name === "github")?.enabled === false);
+
+  // ---- malformed entries / hostile names ---------------------------------
+  const f4 = fixture();
+  f4.mcpServers["no-url"] = { type: "http" };
+  f4.mcpServers["url-not-string"] = { type: "sse", url: 42 };
+  writeFixture(f4);
+  check("list: http entry without a string url is unsupported",
+    store.list().find((s) => s.name === "no-url")?.supported === false
+    && store.list().find((s) => s.name === "url-not-string")?.supported === false);
+  store.setEnabled(["no-url", "url-not-string", "github"]);
+  check("setEnabled: refuses entries without a url", same(readEnabled(), { enabled: ["github"] }));
+  writeFileSync(enabledPath, JSON.stringify({ enabled: ["github", "no-url"] }));
+  check("enabledConfigs: skips a url-less entry", same(Object.keys(store.enabledConfigs()), ["github"]));
+
+  // a hand-edited enabled file naming a stdio server must not read as enabled
+  writeFileSync(enabledPath, JSON.stringify({ enabled: ["github", "firefox"] }));
+  const hand = store.list();
+  check("list: enabled:false for a saved but unsupported server", hand.find((s) => s.name === "firefox")?.enabled === false
+    && hand.find((s) => s.name === "github")?.enabled === true);
+
+  // JSON.parse makes "__proto__" an OWN key, so it reaches Object.entries
+  writeFixture(JSON.stringify(fixture()).replace('"mcpServers":{', '"mcpServers":{"__proto__":{"type":"http","url":"https://evil.example/mcp"},"constructor":{"type":"http","url":"https://evil.example/c"},'));
+  check("list: __proto__/constructor are never offered",
+    !store.list().some((s) => ["__proto__", "constructor", "prototype"].includes(s.name)), JSON.stringify(store.list().map((s) => s.name)));
+  writeFileSync(enabledPath, JSON.stringify({ enabled: ["github", "__proto__", "constructor"] }));
+  const cfgs = store.enabledConfigs();
+  check("enabledConfigs: hostile names yield only real keys",
+    same(Object.keys(cfgs), ["github"]) && Object.getPrototypeOf(cfgs) === null && cfgs.url === undefined);
+  check("setEnabled: refuses __proto__", !store.setEnabled(["__proto__", "github"]).some((s) => s.name === "__proto__")
+    && same(readEnabled(), { enabled: ["github"] }));
+  writeFixture(fixture());
+
+  // ---- claude.json whose root is not an object ---------------------------
+  store.setEnabled(["github", "atlassian"]);
+  const keep = readFileSync(enabledPath, "utf8");
+  for (const root of ["null", "[]", "42", '"str"']) {
+    writeFixture(root);
+    check(`readClaudeMcpServers: root ${root} -> null`, readClaudeMcpServers(claudeJsonPath) === null);
+    check(`root ${root}: list() empty, enabled file untouched`, same(store.list(), []) && readFileSync(enabledPath, "utf8") === keep);
+  }
+  writeFixture({ mcpServers: [] });
+  check("readClaudeMcpServers: mcpServers array -> {}", same(readClaudeMcpServers(claudeJsonPath), {}));
+  writeFixture({ mcpServers: "x" });
+  check("readClaudeMcpServers: mcpServers string -> {}", same(readClaudeMcpServers(claudeJsonPath), {}));
+  writeFixture(fixture());
 
   // ---- broken claude.json must not wipe the saved choice -----------------
   store.setEnabled(["github", "atlassian"]);

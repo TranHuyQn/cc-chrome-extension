@@ -11,8 +11,11 @@ import { dirname } from "node:path";
 // A server name becomes the tool prefix `mcp__<name>`, so it has to be a plain
 // token. `chrome` is the key the panel's own config uses for this bridge.
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
-const RESERVED = new Set(["chrome"]);
+// `__proto__`/`constructor`/`prototype` never name a real server and are hazardous as object keys.
+const RESERVED = new Set(["chrome", "__proto__", "constructor", "prototype"]);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** Read `mcpServers` from a claude.json. null = missing/unreadable/broken JSON; {} = readable but none. */
 export function readClaudeMcpServers(path) {
@@ -22,8 +25,10 @@ export function readClaudeMcpServers(path) {
   } catch {
     return null;
   }
-  const servers = parsed && typeof parsed === "object" ? parsed.mcpServers : undefined;
-  return servers && typeof servers === "object" && !Array.isArray(servers) ? servers : {};
+  // A root that is not a plain object (null, array, number...) is not a claude.json
+  // we understand: report it as unreadable so nothing downstream prunes on it.
+  if (!isPlainObject(parsed)) return null;
+  return isPlainObject(parsed.mcpServers) ? parsed.mcpServers : {};
 }
 
 /** True when `url` points at this very bridge (loopback host + the bridge's port). */
@@ -63,7 +68,9 @@ export class PanelMcpStore {
       if (!entry || typeof entry !== "object") continue;
       if (typeof entry.url === "string" && isSelfUrl(entry.url, this.bridgePort)) continue;
       const type = serverType(entry);
-      out.set(name, { entry, type, supported: isSupported(type) });
+      // Without a string url an http/sse entry would break the whole --mcp-config.
+      const supported = isSupported(type) && typeof entry.url === "string";
+      out.set(name, { entry, type, supported });
     }
     return out;
   }
@@ -100,7 +107,7 @@ export class PanelMcpStore {
     const on = new Set(kept);
     return [...listable.keys()].sort().map((name) => {
       const { type, supported } = listable.get(name);
-      return { name, type, supported, enabled: on.has(name) };
+      return { name, type, supported, enabled: on.has(name) && supported };
     });
   }
 
@@ -118,7 +125,7 @@ export class PanelMcpStore {
   enabledConfigs() {
     const listable = this.#listable();
     if (listable === null) return {};
-    const out = {};
+    const out = Object.create(null);
     for (const name of this.#readEnabled()) {
       const hit = listable.get(name);
       if (hit?.supported) out[name] = hit.entry;
@@ -126,7 +133,7 @@ export class PanelMcpStore {
     return out;
   }
 
-  /** Stable string over the listable set (names, types, support) -- not over `enabled`. */
+  /** Stable string over the listable set (names, types, support) -- not over `enabled`. Goes through list(), so it may prune. */
   signature() {
     return JSON.stringify(this.list().map(({ name, type, supported }) => [name, type, supported]));
   }
