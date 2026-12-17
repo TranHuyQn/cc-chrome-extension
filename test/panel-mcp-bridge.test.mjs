@@ -1,0 +1,222 @@
+// The /panel protocol for the user's MCP servers: list, enable, broadcast, and
+// the way an enabled server reaches the spawned `claude`.
+//
+// Real bridge, no browser. HOME/USERPROFILE point at a temp dir so the bridge
+// reads a fixture ~/.claude.json and writes ~/.cc-chrome-bridge/panel/ there —
+// never the developer's real files. `claude` is a shim that records its argv and
+// the --mcp-config file's content (the bridge deletes it when the turn ends),
+// then hands over to test/fake-claude-mcp.mjs.
+//
+// Usage: node test/panel-mcp-bridge.test.mjs
+
+import { spawn } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, renameSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import WebSocket from "ws";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const TOKEN = "panelmcpbridgetoken1";
+const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+const PORT = 8794;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let failures = 0;
+function check(name, cond, detail = "") {
+  const ok = !!cond;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok || !detail ? "" : `  -- ${detail}`}`);
+  if (!ok) failures++;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const workdir = mkdtempSync(join(tmpdir(), "cc-panel-mcp-bridge-"));
+const home = join(workdir, "home");
+mkdirSync(home, { recursive: true });
+const claudeJson = join(home, ".claude.json");
+const enabledFile = join(home, ".cc-chrome-bridge", "panel", "panel-mcp.json");
+
+const SECRET_URL = "https://mcp.example.test/github-secret-path";
+const SECRET_TOKEN = "ghp_supersecret_header_value";
+const writeClaudeJson = (servers) => {
+  // Atomic rename, the way the Claude CLI rewrites this file.
+  const tmp = join(home, `.claude.json.tmp-${Date.now()}`);
+  writeFileSync(tmp, JSON.stringify({ numStartups: 7, mcpServers: servers }));
+  renameSync(tmp, claudeJson);
+};
+writeClaudeJson({
+  github: { type: "http", url: SECRET_URL, headers: { Authorization: `Bearer ${SECRET_TOKEN}` } },
+  local: { type: "stdio", command: "echo", args: ["hi"] },
+});
+
+// --- claude shim -------------------------------------------------------------
+const shimDir = join(workdir, "bin");
+mkdirSync(shimDir, { recursive: true });
+const argvLog = join(workdir, "argv.json");
+const configLog = join(workdir, "config.json");
+const wrapper = join(shimDir, "recorder.mjs");
+writeFileSync(wrapper, `
+import { writeFileSync, readFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(argv));
+const i = argv.indexOf("--mcp-config");
+if (i !== -1) writeFileSync(${JSON.stringify(configLog)}, readFileSync(argv[i + 1], "utf8"));
+await import(${JSON.stringify(pathToFileUrl(join(root, "test", "fake-claude-mcp.mjs")))});
+`);
+function pathToFileUrl(p) {
+  return new URL(`file://${p.startsWith("/") ? "" : "/"}${p.replace(/\\/g, "/")}`).href;
+}
+const shim = join(shimDir, process.platform === "win32" ? "claude.cmd" : "claude");
+if (process.platform === "win32") {
+  writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${wrapper}" %*\r\n`);
+} else {
+  writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapper)} "$@"\n`);
+  chmodSync(shim, 0o755);
+}
+
+const server = spawn(process.execPath, [join(root, "server", "index.js"), "--http"], {
+  env: {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CC_CHROME_CLAUDE_BIN: shim,
+    CC_CHROME_TOKENS: `${TOKEN}=panelmcpbridge`,
+    CC_CHROME_HOST: "127.0.0.1",
+    CC_CHROME_PORT: String(PORT),
+  },
+  stdio: ["ignore", "ignore", "pipe"],
+});
+const serverLog = [];
+server.stderr.setEncoding("utf8");
+server.stderr.on("data", (chunk) => serverLog.push(chunk));
+
+async function waitForHealth() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const res = await fetch(`${BASE}/health`);
+      if (res.ok) return true;
+    } catch { /* not up yet */ }
+    await sleep(200);
+  }
+  return false;
+}
+
+// A stand-in extension so the fake claude's list_tabs call gets an answer.
+let ext = null;
+function cleanup() {
+  try { ext?.close(); } catch { /* ignore */ }
+  try { panelA?.close(); panelB?.close(); } catch { /* ignore */ }
+  server.kill();
+  try { rmSync(workdir, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+function openPanel() {
+  const frames = [];
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/panel`, [`ccchrome.token.${TOKEN}`], {
+    headers: { origin: ORIGIN },
+  });
+  ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+  const send = (obj) => ws.send(JSON.stringify(obj));
+  const waitFor = async (predicate, ms = 8000, from = 0) => {
+    for (let i = 0; i < ms / 50; i++) {
+      const hit = frames.slice(from).find(predicate);
+      if (hit) return hit;
+      await sleep(50);
+    }
+    return null;
+  };
+  return { ws, frames, send, waitFor, close: () => ws.close() };
+}
+
+let panelA = null;
+let panelB = null;
+try {
+  check("server came up", await waitForHealth(), serverLog.join(""));
+
+  ext = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, [`ccchrome.token.${TOKEN}`], { headers: { origin: ORIGIN } });
+  ext.on("open", () => ext.send(JSON.stringify({ type: "hello", client: "test-stand-in", version: "3.3.0" })));
+  ext.on("message", (data) => {
+    const msg = JSON.parse(data.toString());
+    if (msg.type !== "request") return;
+    ext.send(JSON.stringify({ type: "response", id: msg.id, result: { tabs: [] } }));
+  });
+  for (let i = 0; i < 50 && ext.readyState !== 1; i++) await sleep(100);
+
+  panelA = openPanel();
+  panelB = openPanel();
+  await panelA.waitFor((f) => f.type === "hello");
+  await panelB.waitFor((f) => f.type === "hello");
+
+  // mcp_list works before any `start`.
+  panelA.send({ type: "mcp_list" });
+  const early = await panelA.waitFor((f) => f.type === "mcp_servers");
+  check("mcp_list is answered before start", !!early, JSON.stringify(panelA.frames));
+  const names = (early?.servers || []).map((s) => s.name);
+  check("list holds github and local", names.includes("github") && names.includes("local"), JSON.stringify(early));
+  check("stdio server is listed but unsupported", early?.servers.find((s) => s.name === "local")?.supported === false);
+  const wire = JSON.stringify(early);
+  check("list carries no url, headers or secrets",
+    !!early && !/"url"|"headers"|"command"|"args"/.test(wire) && !wire.includes(SECRET_URL) && !wire.includes(SECRET_TOKEN), wire);
+
+  // start both panels; ready advertises the feature.
+  panelA.send({ type: "start", sessionId: null, model: "sonnet", protocol: 3 });
+  panelB.send({ type: "start", sessionId: null, model: "sonnet", protocol: 3 });
+  const readyA = await panelA.waitFor((f) => f.type === "ready");
+  const readyB = await panelB.waitFor((f) => f.type === "ready");
+  check("ready.features contains mcp (A)", readyA?.features?.includes("mcp") && readyA.features.includes("images"), JSON.stringify(readyA));
+  check("ready.features contains mcp (B)", readyB?.features?.includes("mcp"), JSON.stringify(readyB));
+
+  // enable github from A -> both panels hear about it.
+  const markA = panelA.frames.length;
+  const markB = panelB.frames.length;
+  panelA.send({ type: "mcp_set", enabled: ["github"] });
+  const gotA = await panelA.waitFor((f) => f.type === "mcp_servers", 8000, markA);
+  const gotB = await panelB.waitFor((f) => f.type === "mcp_servers", 8000, markB);
+  check("asking panel gets mcp_servers with github enabled", gotA?.servers.find((s) => s.name === "github")?.enabled === true, JSON.stringify(gotA));
+  check("the OTHER panel gets mcp_servers with github enabled", gotB?.servers.find((s) => s.name === "github")?.enabled === true, JSON.stringify(gotB));
+  check("enabled list persisted as {enabled:[github]}",
+    existsSync(enabledFile) && readFileSync(enabledFile, "utf8") === JSON.stringify({ enabled: ["github"] }),
+    existsSync(enabledFile) ? readFileSync(enabledFile, "utf8") : "missing");
+  if (process.platform !== "win32" && existsSync(enabledFile)) {
+    check("enabled file is mode 0600", (statSync(enabledFile).mode & 0o777) === 0o600);
+  }
+
+  // invalid payloads
+  for (const [label, payload] of [["a string", "github"], ["a non-string element", [1]], ["nothing", undefined]]) {
+    const m = panelA.frames.length;
+    panelA.send({ type: "mcp_set", enabled: payload });
+    const err = await panelA.waitFor((f) => f.type === "error", 4000, m);
+    check(`mcp_set with ${label} is refused with an error frame`,
+      err?.message === "mcp_set cần 'enabled' là mảng tên server.", JSON.stringify(err));
+  }
+  check("a refused mcp_set leaves the saved choice alone", readFileSync(enabledFile, "utf8") === JSON.stringify({ enabled: ["github"] }));
+
+  // a turn carries the enabled server
+  panelA.send({ type: "prompt", text: "xin chào" });
+  const end = await panelA.waitFor((f) => f.type === "turn_end", 20000);
+  check("turn ends ok", end?.ok === true, JSON.stringify(end) + serverLog.join(""));
+  const argv = existsSync(argvLog) ? JSON.parse(readFileSync(argvLog, "utf8")) : [];
+  const allowed = argv[argv.indexOf("--allowedTools") + 1] || "";
+  check("--allowedTools includes mcp__github and the base chrome tools",
+    allowed.split(",").includes("mcp__github") && allowed.split(",").includes("mcp__chrome"), allowed);
+  const cfg = existsSync(configLog) ? JSON.parse(readFileSync(configLog, "utf8")) : {};
+  check("--mcp-config file has github and chrome", !!cfg.mcpServers?.github && !!cfg.mcpServers?.chrome, JSON.stringify(Object.keys(cfg.mcpServers || {})));
+  check("stdio server never reaches --mcp-config", !cfg.mcpServers?.local);
+  check("no secret in argv", !JSON.stringify(argv).includes(SECRET_TOKEN) && !JSON.stringify(argv).includes(SECRET_URL));
+
+  // claude.json loses github -> both panels are told, without any request.
+  const m2A = panelA.frames.length;
+  const m2B = panelB.frames.length;
+  writeClaudeJson({ local: { type: "stdio", command: "echo", args: ["hi"] } });
+  const hasNoGithub = (f) => f.type === "mcp_servers" && !f.servers.some((s) => s.name === "github");
+  const goneA = await panelA.waitFor(hasNoGithub, 8000, m2A);
+  const goneB = await panelB.waitFor(hasNoGithub, 8000, m2B);
+  check("panel A is told github was removed", !!goneA, JSON.stringify(panelA.frames.slice(m2A)));
+  check("panel B is told github was removed", !!goneB, JSON.stringify(panelB.frames.slice(m2B)));
+} finally {
+  cleanup();
+}
+
+console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) FAILED.`);
+if (failures) console.log("server log:\n" + serverLog.join(""));
+process.exit(failures ? 1 : 0);

@@ -28,6 +28,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { TokenStore } from "./tokens.js";
 import { AgentSession, claudeBinFromEnv } from "./agent.js";
+import { PanelMcpStore } from "./panel-mcp.js";
 import { isLoopbackHost, isLoopbackAddress, forwardedHeadersIn } from "./loopback.js";
 import { compareVersions, isValidTag, releaseUrls, parseChecksumFile, sha256File, reshapeToCheckout, isCacheFresh, buildRunnerSpawn, updateTaskName, LATEST_RELEASE_API } from "./updater.js";
 
@@ -936,6 +937,15 @@ async function mainHttp() {
 
   const INSTALL_DIR = join(homedir(), ".cc-chrome-bridge");
   const PANEL_CWD = join(homedir(), ".cc-chrome-bridge", "panel");
+  // The user's own MCP servers (from ~/.claude.json) the panel may enable. The
+  // store never hands secrets to the socket: list() is names/types/flags only,
+  // enabledConfigs() goes straight into the 0600 --mcp-config file in agent.js.
+  const mcpStore = new PanelMcpStore({
+    claudeJsonPath: join(homedir(), ".claude.json"),
+    enabledPath: join(PANEL_CWD, "panel-mcp.json"),
+    bridgePort: PORT,
+    log,
+  });
   // Outside the install directory on purpose: a rollback overwrites the whole
   // install dir and would swallow the very record explaining why it rolled back.
   const UPDATE_STATUS_FILE = join(homedir(), ".ccchrome-update.json");
@@ -960,7 +970,7 @@ async function mainHttp() {
   const PANEL_ALLOWED_TOOLS = process.env.CC_CHROME_PANEL_TOOLS || "mcp__chrome";
   const PANEL_SYSTEM_PROMPT =
     "Bạn là trợ lý duyệt web chạy trong khung chat bên cạnh trình duyệt Chrome của người dùng. " +
-    "Bạn chỉ có các tool điều khiển trình duyệt, không đọc/ghi được file trên máy. " +
+    "Ngoài tool điều khiển trình duyệt, bạn có thể có thêm tool từ các MCP server người dùng đã bật; không đọc/ghi được file trên máy. " +
     "Bạn chỉ thao tác được trên các tab nằm trong tab group của phiên này; " +
     "muốn làm việc trên một trang người dùng đang mở, hãy bảo họ bấm nút \"Đưa tab này vào phiên\". " +
     "Trả lời ngắn gọn bằng tiếng Việt.";
@@ -975,6 +985,8 @@ async function mainHttp() {
       ws,
       token,
       agent: null,
+      // Lets a broadcast (mcp_servers) reach this panel without its own frame.
+      send: null,
       // Chosen here, handed to the MCP transport when the child initializes.
       mcpSessionId: randomUUID(),
     };
@@ -986,6 +998,8 @@ async function mainHttp() {
     const send = (obj) => {
       if (ws.readyState === 1) ws.send(JSON.stringify(obj));
     };
+
+    panel.send = send;
 
     ws.on("close", () => {
       panels.delete(panelId);
@@ -1019,6 +1033,12 @@ async function mainHttp() {
     });
 
     ws.send(JSON.stringify({ type: "hello", panelId, version: VERSION }));
+  }
+
+  // Every open panel shows the same list, so a change made in one window (or by
+  // `claude mcp add` in a terminal) has to reach all of them, not just the asker.
+  function broadcastMcpServers(servers) {
+    for (const panel of panels.values()) panel.send?.({ type: "mcp_servers", servers });
   }
 
   // Both ids a panel may replay are caller-supplied, and one of them reaches
@@ -1107,6 +1127,8 @@ async function mainHttp() {
         // that predates the activity timeline and only renders `tool`.
         protocol: Number(msg.protocol) || 1,
         resuming,
+        // Called once per turn, so a toggle made mid-turn only affects the next one.
+        extraMcpServers: () => mcpStore.enabledConfigs(),
         onEvent: (event) => send(event),
         log,
       });
@@ -1123,7 +1145,7 @@ async function mainHttp() {
         // hide UI the bridge would silently drop. A bridge is upgraded by the
         // installer while the extension only changes when the user reloads it
         // in chrome://extensions, so the two versions routinely disagree.
-        features: ["images"],
+        features: ["images", "mcp"],
       });
       if (takenOver) {
         send({
@@ -1168,6 +1190,21 @@ async function mainHttp() {
         if (updateInFlightTimer) { clearTimeout(updateInFlightTimer); updateInFlightTimer = null; }
         send({ type: "update_failed", reason: err.message });
       }
+      return;
+    }
+
+    // Work before `start`: the panel lists servers while it is still deciding
+    // whether to start, and nothing here needs an agent.
+    if (msg.type === "mcp_list") {
+      send({ type: "mcp_servers", servers: mcpStore.list() });
+      return;
+    }
+
+    if (msg.type === "mcp_set") {
+      if (!Array.isArray(msg.enabled) || !msg.enabled.every((n) => typeof n === "string")) {
+        throw new Error("mcp_set cần 'enabled' là mảng tên server.");
+      }
+      broadcastMcpServers(mcpStore.setEnabled(msg.enabled));
       return;
     }
 
@@ -1487,6 +1524,12 @@ async function mainHttp() {
   const wss = new WebSocketServer({ noServer: true, handleProtocols: pickSubprotocol });
   const panelWss = new WebSocketServer({ noServer: true, handleProtocols: pickSubprotocol });
   const panels = new Map(); // panelId -> PanelConnection (filled in by /panel below)
+
+  // There is no graceful-shutdown path in this process (it is killed by the
+  // service manager), so there is nothing to close this on; the watcher is
+  // created non-persistent and unref'd inside PanelMcpStore.watch, so it can
+  // never hold the process open.
+  mcpStore.watch((servers) => broadcastMcpServers(servers));
 
   httpServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
