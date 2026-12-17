@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, renameSync } from "node:fs";
-import { PanelMcpStore, readClaudeMcpServers, isSelfUrl } from "../server/panel-mcp.js";
+import { PanelMcpStore, readClaudeMcpServers, isSelfUrl, parseMcpGetStatus } from "../server/panel-mcp.js";
 
 let failures = 0;
 function check(name, cond, detail = "") {
@@ -63,6 +63,17 @@ try {
   check("isSelfUrl: remote host", isSelfUrl("https://mcp.atlassian.com/v2/mcp", PORT) === false);
   check("isSelfUrl: garbage", isSelfUrl("not a url", PORT) === false);
 
+  // Real `claude mcp get <name>` output, captured 2026-12-17.
+  const GET_OK = "atlassian:\n  Scope: User config (available in all your projects)\n  Status: ✔ Connected\n  Type: http\n  URL: https://mcp.atlassian.com/v1/mcp\n";
+  const GET_AUTH = "nexlev:\n  Scope: User config (available in all your projects)\n  Status: ! Needs authentication\n  Type: http\n";
+  const GET_FAIL = "broken:\n  Status: ✗ Failed to connect\n  Type: http\n";
+  check("parseMcpGetStatus: Connected", parseMcpGetStatus(GET_OK) === "connected");
+  check("parseMcpGetStatus: Needs authentication", parseMcpGetStatus(GET_AUTH) === "needs-auth");
+  check("parseMcpGetStatus: Failed", parseMcpGetStatus(GET_FAIL) === "failed");
+  check("parseMcpGetStatus: garbage -> null", parseMcpGetStatus("hello\nno status here") === null);
+  check("parseMcpGetStatus: empty / non-string -> null", parseMcpGetStatus("") === null && parseMcpGetStatus(undefined) === null);
+  check("parseMcpGetStatus: an unknown status word -> null", parseMcpGetStatus("  Status: ? Wibble\n") === null);
+
   check("readClaudeMcpServers: missing file -> null", readClaudeMcpServers(claudeJsonPath) === null);
   writeFixture("{ broken");
   check("readClaudeMcpServers: broken JSON -> null", readClaudeMcpServers(claudeJsonPath) === null);
@@ -80,8 +91,8 @@ try {
   check("list: stdio is unsupported", list.find((s) => s.name === "firefox")?.supported === false);
   check("list: http is supported", list.find((s) => s.name === "github")?.supported === true);
   check("list: nothing enabled without an enabled file", list.every((s) => s.enabled === false));
-  check("list: only name/type/supported/enabled keys",
-    list.every((s) => same(Object.keys(s).sort(), ["enabled", "name", "supported", "type"])));
+  check("list: only name/type/supported/enabled/status keys",
+    list.every((s) => same(Object.keys(s).sort(), ["enabled", "name", "status", "supported", "type"])));
   const dump = JSON.stringify(list);
   for (const secret of ["url", "headers", "command", "Authorization", TOKEN, "args", "env"]) {
     check(`list: leaks no "${secret}"`, !dump.includes(secret));
@@ -264,6 +275,29 @@ try {
     check("watch: unwatchable directory does not throw", !threw && typeof closeBad === "function");
     check("watch: unwatchable directory is logged", logs.length === 1, `logs=${JSON.stringify(logs)}`);
     closeBad?.();
+  }
+
+  // ---- status cache (memory only) ----------------------------------------
+  {
+    writeFixture(fixture());
+    const sstore = makeStore();
+    check("statusOf: unknown name -> null", sstore.statusOf("atlassian") === null);
+    check("list(): status is null before anything is known", sstore.list().every((s) => s.status === null));
+    check("setStatus: first value reports a change", sstore.setStatus("atlassian", "needs-auth") === true);
+    check("setStatus: same value reports no change", sstore.setStatus("atlassian", "needs-auth") === false);
+    check("statusOf returns it", sstore.statusOf("atlassian") === "needs-auth");
+    check("list() carries status per entry",
+      sstore.list().find((s) => s.name === "atlassian")?.status === "needs-auth" &&
+      sstore.list().find((s) => s.name === "github")?.status === null);
+    check("setStatus: a changed value reports a change", sstore.setStatus("atlassian", "connected") === true);
+    check("setStatus: null clears", sstore.setStatus("atlassian", null) === true && sstore.statusOf("atlassian") === null);
+    check("setStatus: clearing an unknown name is no change", sstore.setStatus("atlassian", null) === false);
+    sstore.setStatus("github", "Not A Status!");
+    check("setStatus: an invalid status is stored as unknown", sstore.statusOf("github") === "unknown");
+    sstore.setStatus("github", "x".repeat(40));
+    check("setStatus: an over-long status is stored as unknown", sstore.statusOf("github") === "unknown");
+    check("status never reaches the enabled file", !existsSync(enabledPath) || !readFileSync(enabledPath, "utf8").includes("unknown"));
+    check("a fresh store starts with no statuses", makeStore().statusOf("github") === null);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

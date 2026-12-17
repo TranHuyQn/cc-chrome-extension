@@ -477,8 +477,9 @@ attached them.
   MCP button when `mcp` is. `protocol` was deliberately NOT bumped for images:
   it means "which server→panel event shapes this panel understands", images
   change none of them, and for that feature its only reader was
-  `this.protocol < 2`. It is bumped only when an event shape appears — 3 added
-  `mcp_status`, read as `this.protocol >= 3` in `server/agent.js`. A version
+  `this.protocol < 2`. It is bumped only when a shape appears — 3 added the user's
+  MCP servers (it once also added a `mcp_status` event, since removed; see the
+  status entry below), read as `protocol >= 3` in `server/index.js`. A version
   number nothing reads is worse than no version number.
 - The chat log follows new content **only while the user is already at the
   bottom** (`stick`, maintained by a `scroll` listener with 24px of slack). All
@@ -569,8 +570,8 @@ attached them.
   `extension/sidepanel.js`). A bridge is upgraded by the installer while the
   extension only changes when the user reloads it in `chrome://extensions`, so
   the server still emits the pre-timeline `tool` event to anything that does not
-  ask for 2, and `mcp_status` only to a panel that asks for 3 (`this.protocol >= 3`
-  in `server/agent.js`). Do not delete either branch. The same gate decides who
+  ask for 2, and the user's MCP servers (with their status) only to a panel that
+  asks for 3. Do not delete either branch. The same gate decides who
   gets the user's MCP servers at all: `/panel`'s `start` handler passes
   `extraMcpServers` only when the panel declared protocol >= 3, because an older
   panel has no button, no status line and no way to untick them
@@ -609,18 +610,38 @@ attached them.
   panel frames; there is no HTTP endpoint and no MCP tool, so Claude cannot
   enable a server for itself. `mcp_servers` is broadcast to **every** open panel
   (that is how a second window or profile stays in sync) and carries `name`, `type`,
-  `supported` and `enabled` only — never url, headers, env or command. Any new field on it
+  `supported`, `enabled` and `status` only — never url, headers, env or command. Any new field on it
   has to be checked against that sentence first.
 - **A ticked server is a prompt-injection surface.** The panel's tools read page
   text and the run is headless (no permission prompt), so a page can steer the
   model into any tool of any ticked server. The README security section says so;
   keep it there, and do not add auto-enable or "enable all".
-- **`mcp_status` is reported from `system:init`, once per turn.** It is the only
-  signal that a ticked server did not connect (`needs-auth`, `missing`, `pending`
-  → a `⚠` line from `panel-labels.js`). CLI 2.1.197 leaves servers `pending` in
-  `-p` mode and the model then writes the tool call as text; 2.1.351 connects
-  (measured under a service-like `env -i` environment). There is deliberately no
-  CLI-version gating in code — the warning is the mechanism.
+- **MCP server status goes to the model and the popover, never to the log.**
+  The panel spawns one `claude` per turn, so every turn reconnects every ticked
+  server; a per-turn `⚠` log line (the old `mcp_status` event, now removed —
+  the panel ignores the frame) fired on every message even when the message had
+  nothing to do with the server. **Measured 2026-12-17: in `-p` mode a
+  `needs-auth` server contributes no tools at all** (not even an `authenticate`
+  tool), so the model can only guess ("I don't see a nexlev tool") unless it is
+  told. The mechanism: `PanelMcpStore` keeps an in-memory `status` per name
+  (`setStatus` validates it against `/^[a-z][a-z-]{0,31}$/`, else `"unknown"`).
+  It is fed by (a) `probeMcpStatus` in `server/index.js` — `claude mcp get <name>`
+  through `buildSpawn`, cwd `PANEL_CWD`, 15 s timeout, parsed by
+  `parseMcpGetStatus`, run when `mcp_set` newly enables a name and once at
+  startup for each enabled name, fire-and-forget (the `mcp_set` reply never waits
+  for it) with at most one probe in flight per name — and (b) `AgentSession`'s
+  `onMcpStatus`, called from every turn's `system:init` with each of the turn's
+  extra servers (connected ones too, so a recovered server clears; absent from
+  init = `missing`). A change broadcasts `mcp_servers` (which now carries
+  `status`). Each turn `buildArgs()` appends one Vietnamese paragraph to
+  `--append-system-prompt` listing the turn's enabled servers whose status is
+  known and not `connected`, with reason and fix, telling the model to mention
+  them **only** when the request needs them. Both names and statuses are
+  restricted to plain tokens before they get there, since the paragraph is a
+  system prompt. A probe that times out or prints something unrecognised changes
+  nothing. CLI 2.1.197 leaves servers `pending` in `-p` mode and the model then
+  writes the tool call as text; 2.1.351 connects (measured under a service-like
+  `env -i` environment); there is deliberately no CLI-version gating in code.
 - The update path is the one place a **local** action replaces the bridge with
   code fetched from the internet, so its gate is deliberately the narrowest one
   in the repo: `/panel` only — no HTTP endpoint, no MCP tool, so **Claude cannot

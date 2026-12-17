@@ -82,8 +82,8 @@ let lastStateDetail = null;
 // The event shape this panel understands. The server still speaks the old one
 // to a panel that does not say this, because a bridge is upgraded by the
 // installer while the extension only changes when the user reloads it.
-//   3: the bridge may also send `mcp_status` (a chosen MCP server that did not
-//      connect). A panel that does not say 3 never receives it.
+//   3: the panel may be given the user's own MCP servers (it has the button to
+//      switch them). A panel that does not say 3 is never handed any.
 const PROTOCOL = 3;
 
 // step id -> the row rendering it. Rows outlive their event: step_start creates
@@ -399,7 +399,7 @@ async function waitForNewVersion(expected) {
   }
 }
 
-// The bridge's list: [{ name, type, supported, enabled }]. Rebuilt wholesale on
+// The bridge's list: [{ name, type, supported, enabled, status }]. Rebuilt wholesale on
 // every `mcp_servers` frame, so there is no diffing to get wrong.
 let mcpServers = [];
 // name -> its checkbox, for the rows currently drawn.
@@ -445,6 +445,14 @@ function paintMcpMenu() {
     type.className = "mcp-type";
     type.textContent = server.supported ? server.type || "" : [server.type, "chưa hỗ trợ"].filter(Boolean).join(" · ");
     row.append(box, name, type);
+    const reason = ccLabels.mcpStatusReason(server.status);
+    if (reason) {
+      const warn = document.createElement("span");
+      warn.className = "mcp-warn";
+      warn.textContent = `⚠ ${reason}`;
+      row.appendChild(warn);
+      row.title = ccLabels.mcpStatusFix();
+    }
     mcpMenuEl.appendChild(row);
     mcpBoxes.set(server.name, box);
   }
@@ -937,12 +945,9 @@ function handle(msg) {
       paintMcp();
       break;
     case "mcp_status":
-      // One warning per chosen server that did not connect. Journalled like the
-      // other system lines: it explains why a reply may be missing a tool, which
-      // is as true on a reopened panel as on the live one.
-      for (const server of Array.isArray(msg.servers) ? msg.servers : []) {
-        record({ type: "error-line", text: ccLabels.mcpStatusText(server.name, server.status) });
-      }
+      // Sent by bridges up to the status amendment; the state now lives in the
+      // `status` of each mcp_servers entry and the model reports it itself.
+      // Ignored on purpose: it fired on every message and drowned the log.
       break;
     case "error":
       // Same reasoning as attach_tab_result: a transport-level error about

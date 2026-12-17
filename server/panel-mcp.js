@@ -50,6 +50,30 @@ function serverType(entry) {
   return entry.command ? "stdio" : "unknown";
 }
 
+// A status string ends up in a system prompt and in a frame to the panel, and it
+// can originate in a child process, so only a plain lowercase token is kept.
+const STATUS_RE = /^[a-z][a-z-]{0,31}$/;
+/** A status the rest of the system may carry: a plain token, else "unknown". */
+export function normalizeMcpStatus(status) {
+  return typeof status === "string" && STATUS_RE.test(status) ? status : "unknown";
+}
+
+/**
+ * Read the `Status:` line of `claude mcp get <name>` (real sample, 2026-12-17:
+ * `  Status: ✔ Connected` / `  Status: ! Needs authentication`).
+ * null = nothing recognisable, which callers treat as "no new information".
+ */
+export function parseMcpGetStatus(stdout) {
+  if (typeof stdout !== "string") return null;
+  const line = /^\s*Status:\s*(.*)$/m.exec(stdout);
+  if (!line) return null;
+  const word = line[1].replace(/^[^A-Za-z]+/, "");
+  if (/^Connected\b/i.test(word)) return "connected";
+  if (/^Needs authentication\b/i.test(word)) return "needs-auth";
+  if (/^Failed\b/i.test(word)) return "failed";
+  return null;
+}
+
 const isSupported = (type) => type === "http" || type === "sse";
 
 // Names, types and support only -- never `enabled`, so ticking a box is not a "change".
@@ -61,6 +85,24 @@ export class PanelMcpStore {
     this.enabledPath = enabledPath;
     this.bridgePort = bridgePort;
     this.log = typeof log === "function" ? log : () => {};
+    // name -> last known connection status. Memory only: it is a fact about the
+    // moment (a login can expire or be completed in a terminal), not a choice.
+    this.statuses = new Map();
+  }
+
+  /** Last known status of `name`, or null. */
+  statusOf(name) {
+    return this.statuses.get(name) ?? null;
+  }
+
+  /** Record a status (null clears). Returns true when the stored value changed. */
+  setStatus(name, status) {
+    const next = status === null || status === undefined ? null : normalizeMcpStatus(status);
+    const prev = this.statusOf(name);
+    if (prev === next) return false;
+    if (next === null) this.statuses.delete(name);
+    else this.statuses.set(name, next);
+    return true;
   }
 
   // Servers the panel may show, keyed by name. null when claude.json is unreadable.
@@ -96,7 +138,7 @@ export class PanelMcpStore {
     if (process.platform !== "win32") chmodSync(this.enabledPath, 0o600);
   }
 
-  /** [{ name, type, supported, enabled }] sorted by name. Prunes names that left claude.json. */
+  /** [{ name, type, supported, enabled, status }] sorted by name. Prunes names that left claude.json. */
   list() {
     const listable = this.#listable();
     if (listable === null) return []; // unreadable claude.json says nothing about the saved choice
@@ -112,7 +154,7 @@ export class PanelMcpStore {
     const on = new Set(kept);
     return [...listable.keys()].sort().map((name) => {
       const { type, supported } = listable.get(name);
-      return { name, type, supported, enabled: on.has(name) && supported };
+      return { name, type, supported, enabled: on.has(name) && supported, status: this.statusOf(name) };
     });
   }
 

@@ -84,13 +84,21 @@ window.ccLabels = (() => {
     return entry[locale] || entry.vi;
   }
 
-  // One line per server that did not connect, from the bridge's `mcp_status`.
-  // Vietnamese only, like the connection errors: it is interface text, not part
-  // of the activity wording that follows the user's language.
-  function mcpStatusText(name, status) {
-    if (status === "needs-auth") return `⚠ ${name}: cần đăng nhập — chạy /mcp trong Claude Code ở terminal`;
-    if (status === "missing") return `⚠ ${name}: không khởi động được`;
-    return `⚠ ${name}: không kết nối được (${status})`;
+  // Why a ticked MCP server is not usable, for its popover row. "" when there is
+  // nothing to say (connected, or nobody knows yet). Vietnamese only, like the
+  // connection errors: it is interface text, not activity wording. The same
+  // reasons are spelled out server-side in the system prompt (server/agent.js).
+  function mcpStatusReason(status) {
+    if (!status || status === "connected") return "";
+    if (status === "needs-auth") return "cần đăng nhập";
+    if (status === "pending") return "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)";
+    if (status === "missing") return "không khởi động được";
+    return `không kết nối được (${status})`;
+  }
+
+  // What to do about it; shown as the row's tooltip.
+  function mcpStatusFix() {
+    return "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó";
   }
 
   function phaseLabel(phase, locale) {
@@ -157,5 +165,5 @@ window.ccLabels = (() => {
     return fallback;
   }
 
-  return { stepLabel, mcpStatusText, phaseLabel, stepSubtitle, formatSize, resultHeading, formatInput, detectLocale };
+  return { stepLabel, mcpStatusReason, mcpStatusFix, phaseLabel, stepSubtitle, formatSize, resultHeading, formatInput, detectLocale };
 })();

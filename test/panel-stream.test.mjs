@@ -463,18 +463,31 @@ eq("and the button drops back to plain MCP", mcpBtn.textContent, "MCP");
 sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images"] });
 check("a reconnect to a bridge without 'mcp' hides the button again", mcpBtn.hidden === true);
 
-// Connection warnings land in the log, in the system-line style, and survive a reopen.
+// A server that is ticked but not connected shows why, in its popover row. Nothing
+// goes to the log: the model tells the user when a request actually needs it.
+sandbox.handle({ type: "ready", sessionId: "s", mcpSessionId: "m", groupTitle: "Claude · abcd", features: ["images", "mcp"] });
+sandbox.handle({
+  type: "mcp_servers",
+  servers: [
+    { name: "atlassian", type: "http", supported: true, enabled: true, status: "connected" },
+    { name: "nexlev", type: "http", supported: true, enabled: true, status: "needs-auth" },
+    { name: "cold", type: "sse", supported: true, enabled: false, status: null },
+  ],
+});
+for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
+const statusRows = descendants(mcpMenu).filter((n) => String(n.className).includes("mcp-row"));
+check("needs-auth row shows the reason", plainText(statusRows[1]).includes("⚠ cần đăng nhập"), plainText(statusRows[1]));
+check("the row's title holds the fix text",
+  statusRows[1].title === "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó", String(statusRows[1].title));
+check("a connected row shows no warning", !plainText(statusRows[0]).includes("⚠"), plainText(statusRows[0]));
+check("an unknown (null) status shows no warning", !plainText(statusRows[2]).includes("⚠"), plainText(statusRows[2]));
+(docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
+
 logEl.childNodes = [];
 const journalBefore = sandbox.ccJournal.entries().length;
-sandbox.handle({ type: "mcp_status", servers: [{ name: "nexlev", status: "needs-auth" }, { name: "ghost", status: "missing" }, { name: "x", status: "failed" }] });
-const lines = logEl.childNodes.map(plainText);
-check("mcp_status draws one line per server", lines.length === 3, JSON.stringify(lines));
-eq("needs-auth explains what to do", lines[0], "⚠ nexlev: cần đăng nhập — chạy /mcp trong Claude Code ở terminal");
-eq("missing says it never started", lines[1], "⚠ ghost: không khởi động được");
-eq("anything else names the status", lines[2], "⚠ x: không kết nối được (failed)");
-check("the lines use the existing error styling", String(logEl.childNodes[0].className).includes("error"), String(logEl.childNodes[0].className));
-check("and are journalled like other system lines", sandbox.ccJournal.entries().length === journalBefore + 3 && sandbox.ccJournal.entries().at(-1).type === "error-line",
-  JSON.stringify(sandbox.ccJournal.entries().slice(-1)));
+sandbox.handle({ type: "mcp_status", servers: [{ name: "nexlev", status: "needs-auth" }, { name: "ghost", status: "missing" }] });
+check("an mcp_status frame adds no log line", logEl.childNodes.length === 0, JSON.stringify(logEl.childNodes.map(plainText)));
+check("...and nothing is journalled", sandbox.ccJournal.entries().length === journalBefore);
 
 console.log(`\n${failures === 0 ? "ALL TESTS PASSED" : `${failures} TEST(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);

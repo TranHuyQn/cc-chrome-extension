@@ -14,6 +14,7 @@ import { spawn } from "node:child_process";
 import { writeFileSync, chmodSync, existsSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { normalizeMcpStatus } from "./panel-mcp.js";
 
 // cmd.exe quoting, kept to the one rule actually needed here: wrap in double
 // quotes, escape any double quote inside. Everything this quotes is
@@ -155,6 +156,15 @@ export function clipInput(input) {
   return { __truncated: true, __preview: json.slice(0, STEP_INPUT_MAX) };
 }
 
+const MCP_FIX_TEXT = "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó";
+
+function mcpStatusReason(status) {
+  if (status === "needs-auth") return "cần đăng nhập";
+  if (status === "pending") return "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)";
+  if (status === "missing") return "không khởi động được";
+  return `không kết nối được (${status})`;
+}
+
 export class AgentSession {
   constructor({
     sessionId,
@@ -179,6 +189,12 @@ export class AgentSession {
     // where it comes from. Entries hold secrets (headers), so they only ever
     // go into the 0600 config file, never argv or an emitted event.
     extraMcpServers = () => ({}),
+    // Last known connection status of an extra server (a string, or null when
+    // nobody knows), read once per turn to tell the model which of the user's
+    // servers it cannot use. `onMcpStatus` is the other direction: the `init`
+    // line of every turn reports the real status of each, back to whoever caches it.
+    mcpStatusOf = () => null,
+    onMcpStatus = () => {},
     claudeBin = "claude",
     // Overridable so a test can point at a fixture instead of whatever the
     // machine running the suite happens to have configured.
@@ -197,10 +213,12 @@ export class AgentSession {
     this.systemPrompt = systemPrompt;
     this.protocol = protocol;
     this.extraMcpServers = extraMcpServers;
+    this.mcpStatusOf = mcpStatusOf;
+    this.onMcpStatus = onMcpStatus;
     // Names of the extra servers this turn was started with (set by
     // buildArgs()), so the `init` line can be checked against what was asked.
     this.turnMcpNames = [];
-    // `mcp_status` goes out at most once per turn; send() resets it.
+    // The init line is reported at most once per turn; send() resets it.
     this.mcpStatusSent = false;
     this.claudeBin = claudeBin;
     this.userSettingsPath = userSettingsPath;
@@ -400,6 +418,30 @@ export class AgentSession {
     return out;
   }
 
+  // One Vietnamese paragraph for the servers this turn asked for but that the
+  // last status check found unusable ("" when there is nothing to say). The CLI
+  // in -p mode gives a needs-auth server no tools at all, so without this the
+  // model can only guess why a tool is missing. Names are already restricted to
+  // /^[A-Za-z0-9_-]+$/ and statuses to a lowercase token, so nothing a server
+  // owner controls can reach the prompt.
+  mcpStatusParagraph() {
+    const bad = [];
+    for (const name of this.turnMcpNames) {
+      let status = null;
+      try {
+        status = this.mcpStatusOf(name);
+      } catch (e) {
+        this.log("[claude] mcpStatusOf() threw:", e?.message || e);
+      }
+      if (status === null || status === undefined || status === "connected") continue;
+      bad.push(`${name} — ${mcpStatusReason(normalizeMcpStatus(status))}`);
+    }
+    if (!bad.length) return "";
+    return `Các MCP server người dùng đã bật nhưng hiện không dùng được (bạn không có tool của chúng): ${bad.join("; ")}. ` +
+      `Chỉ khi yêu cầu của người dùng cần đến một server trong số này, hãy nói rõ tên server, lý do và cách sửa: ${MCP_FIX_TEXT}. ` +
+      "Đừng nhắc tới chúng khi không liên quan.";
+  }
+
   buildArgs() {
     // One snapshot per turn, shared by the config file, --allowedTools and
     // turnMcpNames, so the three can never disagree.
@@ -442,7 +484,8 @@ export class AgentSession {
     const panelSettings = this.panelSettingsPath();
     if (panelSettings) args.push("--settings", panelSettings);
     if (this.model) args.push("--model", this.model);
-    if (this.systemPrompt) args.push("--append-system-prompt", this.systemPrompt);
+    const prompt = [this.systemPrompt, this.mcpStatusParagraph()].filter(Boolean).join("\n\n");
+    if (prompt) args.push("--append-system-prompt", prompt);
     if (this.started) args.push("--resume", this.sessionId);
     else args.push("--session-id", this.sessionId);
     return args;
@@ -623,17 +666,19 @@ export class AgentSession {
       return;
     }
     if (event.type === "system" && event.subtype === "init") {
-      // Panels from protocol 3 on show which of their extra servers failed to
-      // connect. Anything but "connected" is passed through verbatim
-      // (`needs-auth`, `failed`, `pending` on older CLIs); a name the CLI did
-      // not list at all is "missing".
-      if (this.protocol >= 3 && this.turnMcpNames.length && !this.mcpStatusSent) {
+      // Report the real status of every extra server this turn asked for --
+      // connected ones too, so a server that recovered clears its warning. A
+      // name the CLI did not list at all is "missing". Nothing goes to the
+      // panel: the model is told through the system prompt of the next turn.
+      if (this.turnMcpNames.length && !this.mcpStatusSent) {
         this.mcpStatusSent = true;
         const reported = new Map((event.mcp_servers || []).map((s) => [s?.name, s?.status]));
-        const servers = this.turnMcpNames
-          .map((name) => ({ name, status: reported.get(name) ?? "missing" }))
-          .filter((s) => s.status !== "connected");
-        if (servers.length) this.emit({ type: "mcp_status", servers });
+        const servers = this.turnMcpNames.map((name) => ({ name, status: normalizeMcpStatus(reported.get(name) ?? "missing") }));
+        try {
+          this.onMcpStatus(servers);
+        } catch (e) {
+          this.log("[claude] onMcpStatus() threw:", e?.message || e);
+        }
       }
       return;
     }

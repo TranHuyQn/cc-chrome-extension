@@ -34,9 +34,10 @@
       background: #2a2a2a; border: 1px solid #444; border-radius: 6px;
       padding: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.5);
     }
-    .mcp-row { display: flex; align-items: center; gap: 6px; padding: 4px 2px; cursor: pointer; }
+    .mcp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 2px; cursor: pointer; }
     .mcp-row.off { color: #888; cursor: default; }
     .mcp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: anywhere; }
+    .mcp-warn { flex: 0 0 100%; padding-left: 22px; font-size: 11px; color: #b45309; overflow-wrap: anywhere; }
     .mcp-type { font-size: 11px; color: #888; flex: none; white-space: nowrap; }
     .mcp-note { font-size: 11px; color: #888; padding: 4px 2px; }
     .mcp-foot { font-size: 11px; color: #777; padding: 6px 2px 2px; border-top: 1px solid #3a3a3a; margin-top: 4px; }

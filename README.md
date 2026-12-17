@@ -571,13 +571,17 @@ server and Claude can call its tools in the next message; the activity timeline 
 - **HTTP and SSE servers only.** A server started as a local command (stdio — for example a
   `npx …` server) is listed greyed out as "chưa hỗ trợ" (not supported yet) and cannot be ticked. The
   bridge's own `chrome` entry, and any server whose URL points back at this bridge, are never listed.
-- **Warnings.** If a ticked server cannot be used on a turn, the log gets a `⚠` line naming it: it
-  needs you to sign in (run `/mcp` in Claude Code in a terminal — the panel cannot sign you in),
-  it did not start, or it could not connect.
+- **Warnings.** Nothing is added to the chat log. The bridge checks each ticked server in the
+  background (`claude mcp get <name>`, no API call) when you tick it and when it starts, and again
+  from every turn's startup report. A server that is not usable shows `⚠ <reason>` in the MCP
+  popover (hover for the fix), and Claude is told about it, so **when your request needs that
+  server, Claude says so in its answer** — it needs you to sign in (run `/mcp` in Claude Code in a
+  terminal — the panel cannot sign you in), it did not start, or it could not connect. A request that
+  does not involve the server gets no mention of it.
 - **You need a recent Claude Code CLI.** Older versions do not wait for MCP servers to finish
   connecting in headless (`-p`) mode, so a ticked server is reported as `pending` and Claude never
-  gets its tools. Measured: 2.1.197 does this, 2.1.351 does not. If ticking a server only ever gives
-  you a `pending` warning, update `claude`.
+  gets its tools. Measured: 2.1.197 does this, 2.1.351 does not. If a ticked server only ever shows a
+  `pending` reason, update `claude`.
 
 Your other MCP servers are still **not** loaded into the panel on their own — the panel keeps its
 `--strict-mcp-config` and `--setting-sources project` isolation, and the bridge hands the spawned

@@ -47,17 +47,35 @@ const writeClaudeJson = (servers) => {
 writeClaudeJson({
   github: { type: "http", url: SECRET_URL, headers: { Authorization: `Bearer ${SECRET_TOKEN}` } },
   local: { type: "stdio", command: "echo", args: ["hi"] },
+  nexlev: { type: "http", url: "https://nexlev.example.test/mcp" },
+  authpre: { type: "http", url: "https://authpre.example.test/mcp" },
 });
+// authpre is enabled before the bridge ever starts: the startup probe must find it.
+mkdirSync(dirname(enabledFile), { recursive: true });
+writeFileSync(enabledFile, JSON.stringify({ enabled: ["authpre"] }));
 
 // --- claude shim -------------------------------------------------------------
 const shimDir = join(workdir, "bin");
 mkdirSync(shimDir, { recursive: true });
 const argvLog = join(workdir, "argv.json");
 const configLog = join(workdir, "config.json");
+const probeLog = join(workdir, "probes.log");
 const wrapper = join(shimDir, "recorder.mjs");
 writeFileSync(wrapper, `
-import { writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync, appendFileSync } from "node:fs";
 const argv = process.argv.slice(2);
+// \`claude mcp get <name>\`: answer with the real output shape (captured 2026-12-17)
+// and leave without touching the turn records. nexlev is slow on purpose, so a
+// test can see that mcp_set does not wait for the probe.
+if (argv[0] === "mcp" && argv[1] === "get") {
+  const name = argv[2];
+  appendFileSync(${JSON.stringify(probeLog)}, name + " " + process.cwd() + "\\n");
+  const needsAuth = name === "nexlev" || name === "authpre";
+  if (name === "nexlev") await new Promise((r) => setTimeout(r, 800));
+  process.stdout.write(name + ":\\n  Scope: User config (available in all your projects)\\n  Status: " +
+    (needsAuth ? "! Needs authentication" : "\u2714 Connected") + "\\n  Type: http\\n");
+  process.exit(0);
+}
 writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(argv));
 const i = argv.indexOf("--mcp-config");
 if (i !== -1) writeFileSync(${JSON.stringify(configLog)}, readFileSync(argv[i + 1], "utf8"));
@@ -204,6 +222,52 @@ try {
   check("--mcp-config file has github and chrome", !!cfg.mcpServers?.github && !!cfg.mcpServers?.chrome, JSON.stringify(Object.keys(cfg.mcpServers || {})));
   check("stdio server never reaches --mcp-config", !cfg.mcpServers?.local);
   check("no secret in argv", !JSON.stringify(argv).includes(SECRET_TOKEN) && !JSON.stringify(argv).includes(SECRET_URL));
+
+  // ---- status: startup probe, mcp_set probe, system prompt, popover data ----
+  const probesOf = (n) => (existsSync(probeLog) ? readFileSync(probeLog, "utf8").split("\n").filter((l) => l.startsWith(`${n} `)) : []);
+  const statusOf = (frame, n) => frame?.servers?.find((x) => x.name === n)?.status;
+  check("startup probed the server that was already enabled", probesOf("authpre").length === 1, String(probesOf("authpre").length));
+  check("the probe runs in the panel directory", probesOf("authpre")[0]?.endsWith(join(home, ".cc-chrome-bridge", "panel")), probesOf("authpre")[0]);
+  const authMark = panelA.frames.length;
+  panelA.send({ type: "mcp_list" });
+  const listed = await panelA.waitFor((f) => f.type === "mcp_servers", 4000, authMark);
+  check("the startup probe's result is in the list (needs-auth)", statusOf(listed, "authpre") === "needs-auth" && statusOf(listed, "github") === "connected" && statusOf(listed, "local") === null, JSON.stringify(listed));
+  check("the list carries status and still no secret", !JSON.stringify(listed).includes(SECRET_URL));
+
+  // Enabling nexlev probes it; mcp_set answers at once and the status follows.
+  const t0 = Date.now();
+  const markN = panelA.frames.length;
+  panelA.send({ type: "mcp_set", enabled: ["github", "nexlev"] });
+  const firstN = await panelA.waitFor((f) => f.type === "mcp_servers", 4000, markN);
+  check("mcp_set replies before the probe finishes", !!firstN && Date.now() - t0 < 700 && statusOf(firstN, "nexlev") === null, `${Date.now() - t0}ms ${JSON.stringify(firstN)}`);
+  const laterN = await panelA.waitFor((f) => f.type === "mcp_servers" && statusOf(f, "nexlev") === "needs-auth", 6000, markN);
+  check("a later mcp_servers broadcast shows nexlev needs-auth", !!laterN, JSON.stringify(panelA.frames.slice(markN)));
+  const laterB = await panelB.waitFor((f) => f.type === "mcp_servers" && statusOf(f, "nexlev") === "needs-auth", 4000);
+  check("the other panel hears the status too", !!laterB);
+
+  // One probe in flight per name: flipping the box off and on again mid-probe adds none.
+  const probesBefore = probesOf("nexlev").length;
+  panelA.send({ type: "mcp_set", enabled: ["github"] });
+  panelA.send({ type: "mcp_set", enabled: ["github", "nexlev"] });
+  await sleep(300);
+  panelA.send({ type: "mcp_set", enabled: ["github"] });
+  panelA.send({ type: "mcp_set", enabled: ["github", "nexlev"] });
+  await sleep(1500);
+  check("re-enabling during an in-flight probe does not start another", probesOf("nexlev").length - probesBefore === 1, String(probesOf("nexlev").length - probesBefore));
+  check("enabling github probed it once (connected, never a warning)", probesOf("github").length >= 1);
+
+  rmSync(argvLog, { force: true });
+  panelA.send({ type: "prompt", text: "cần dùng nexlev" });
+  const endN = await panelA.waitFor((f) => f.type === "turn_end", 20000, markN);
+  check("turn with an unauthenticated server ends ok", endN?.ok === true, JSON.stringify(endN));
+  const argvN = existsSync(argvLog) ? JSON.parse(readFileSync(argvLog, "utf8")) : [];
+  const sysN = argvN[argvN.indexOf("--append-system-prompt") + 1] || "";
+  check("--append-system-prompt names nexlev and why", sysN.includes("nexlev — cần đăng nhập"), sysN);
+  check("...and not the connected github", !sysN.includes("github —"), sysN);
+  check("...and the mcp get probe never overwrote the turn's argv record", argvN.includes("--append-system-prompt") && argvN[0] !== "mcp", JSON.stringify(argvN.slice(0, 3)));
+  check("no mcp_status frame reaches the panel", !panelA.frames.some((f) => f.type === "mcp_status"));
+  panelA.send({ type: "mcp_set", enabled: ["github"] });
+  await sleep(200);
 
   // A panel that never declared protocol 3 (an extension nobody reloaded, e.g. a
   // second Chrome profile) has no MCP button, no warnings and no way to untick:

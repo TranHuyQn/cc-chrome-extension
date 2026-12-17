@@ -27,8 +27,8 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { TokenStore } from "./tokens.js";
-import { AgentSession, claudeBinFromEnv } from "./agent.js";
-import { PanelMcpStore } from "./panel-mcp.js";
+import { AgentSession, claudeBinFromEnv, buildSpawn } from "./agent.js";
+import { PanelMcpStore, parseMcpGetStatus } from "./panel-mcp.js";
 import { isLoopbackHost, isLoopbackAddress, forwardedHeadersIn } from "./loopback.js";
 import { compareVersions, isValidTag, releaseUrls, parseChecksumFile, sha256File, reshapeToCheckout, isCacheFresh, buildRunnerSpawn, updateTaskName, LATEST_RELEASE_API } from "./updater.js";
 
@@ -1043,6 +1043,51 @@ async function mainHttp() {
     for (const panel of panels.values()) panel.send?.({ type: "mcp_servers", servers });
   }
 
+  // Status of the user's MCP servers, as the Claude CLI sees them. Kept in
+  // mcpStore's memory and fed from two places: a `claude mcp get <name>` probe
+  // (a few seconds, no API call) when a server is enabled and at bridge start,
+  // and the `init` line of every turn (AgentSession.onMcpStatus). A change goes
+  // to every panel as an ordinary mcp_servers broadcast, which the popover
+  // draws; the model hears about it through the next turn's system prompt.
+  const MCP_PROBE_TIMEOUT_MS = 15_000;
+  const mcpProbing = new Set(); // names with a probe in flight: at most one each
+  function broadcastIfStatusChanged(changed) {
+    if (!changed) return;
+    const list = mcpStore.list();
+    // [] also means "claude.json unreadable", which says nothing; never broadcast that.
+    if (list.length) broadcastMcpServers(list);
+  }
+  function probeMcpStatus(name) {
+    // The name goes into argv: refuse anything the CLI could read as a flag.
+    if (typeof name !== "string" || name.startsWith("-") || mcpProbing.has(name)) return;
+    mcpProbing.add(name);
+    let out = "";
+    let done = false;
+    let timer = null;
+    const finish = (status) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      mcpProbing.delete(name);
+      // A timeout, a spawn error or output we do not recognise is no information.
+      if (status) broadcastIfStatusChanged(mcpStore.setStatus(name, status));
+    };
+    try {
+      mkdirSync(PANEL_CWD, { recursive: true });
+      const { command, args, options } = buildSpawn(claudeBinFromEnv(), ["mcp", "get", name]);
+      const child = spawn(command, args, { ...options, cwd: PANEL_CWD, stdio: ["ignore", "pipe", "ignore"] });
+      timer = setTimeout(() => { child.kill(); finish(null); }, MCP_PROBE_TIMEOUT_MS);
+      timer.unref();
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => { if (out.length < 65536) out += chunk; });
+      child.on("error", (e) => { log(`mcp probe ${name}: ${e.message}`); finish(null); });
+      child.on("close", () => finish(parseMcpGetStatus(out)));
+    } catch (e) {
+      log(`mcp probe ${name}: ${e.message}`);
+      finish(null);
+    }
+  }
+
   // Both ids a panel may replay are caller-supplied, and one of them reaches
   // argv: sessionId is handed to `claude --resume`/`--session-id`. spawn() takes
   // an argv array so there is no shell to inject into, but an arbitrary string
@@ -1134,6 +1179,14 @@ async function mainHttp() {
         // one has no MCP button, no status line and no way to untick, so handing
         // it tools it cannot see or switch off would be a silent grant.
         extraMcpServers: (Number(msg.protocol) || 1) >= 3 ? () => mcpStore.enabledConfigs() : () => ({}),
+        // Same gate as the servers themselves: an older panel never gets any, so
+        // there is nothing for the model to be told about.
+        mcpStatusOf: (Number(msg.protocol) || 1) >= 3 ? (name) => mcpStore.statusOf(name) : () => null,
+        onMcpStatus: (servers) => {
+          let changed = false;
+          for (const { name, status } of servers) changed = mcpStore.setStatus(name, status) || changed;
+          broadcastIfStatusChanged(changed);
+        },
         onEvent: (event) => send(event),
         log,
       });
@@ -1211,9 +1264,14 @@ async function mainHttp() {
       }
       // null = claude.json unreadable (mid-write, broken): it says nothing about
       // which servers exist, so refuse rather than broadcast an empty list.
+      const before = new Set(mcpStore.list().filter((s) => s.enabled).map((s) => s.name));
       const updated = mcpStore.setEnabled(msg.enabled);
       if (updated === null) throw new Error("Không đọc được ~/.claude.json — thử lại sau.");
       broadcastMcpServers(updated);
+      // After the reply, and not awaited: a probe takes seconds and the checkbox
+      // must not wait for it. A newly ticked server is checked right away so its
+      // warning shows before the user's first message, not after it.
+      for (const s of updated) if (s.enabled && !before.has(s.name)) probeMcpStatus(s.name);
       return;
     }
 
@@ -1539,6 +1597,8 @@ async function mainHttp() {
   // created non-persistent and unref'd inside PanelMcpStore.watch, so it can
   // never hold the process open.
   mcpStore.watch((servers) => broadcastMcpServers(servers));
+  // Servers enabled in an earlier run have no status yet; ask about each once.
+  for (const s of mcpStore.list()) if (s.enabled) probeMcpStatus(s.name);
 
   httpServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
