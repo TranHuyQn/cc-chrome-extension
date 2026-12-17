@@ -297,6 +297,13 @@ try {
     sstore.setStatus("github", "x".repeat(40));
     check("setStatus: an over-long status is stored as unknown", sstore.statusOf("github") === "unknown");
     check("status never reaches the enabled file", !existsSync(enabledPath) || !readFileSync(enabledPath, "utf8").includes("unknown"));
+    const v0 = sstore.statusVersion("atlassian");
+    sstore.setStatus("atlassian", "connected");
+    check("statusVersion goes up on every setStatus", sstore.statusVersion("atlassian") > v0);
+    const v1 = sstore.statusVersion("atlassian");
+    sstore.setStatus("atlassian", "connected"); // no change in value
+    check("...even when the value did not change", sstore.statusVersion("atlassian") > v1);
+    check("...and is per name", sstore.statusVersion("firefox") === 0);
     check("a fresh store starts with no statuses", makeStore().statusOf("github") === null);
   }
 } finally {

@@ -577,11 +577,15 @@ server and Claude can call its tools in the next message; the activity timeline 
   popover (hover for the fix), and Claude is told about it, so **when your request needs that
   server, Claude says so in its answer** — it needs you to sign in (run `/mcp` in Claude Code in a
   terminal — the panel cannot sign you in), it did not start, or it could not connect. A request that
-  does not involve the server gets no mention of it.
+  does not involve the server gets no mention of it. The status Claude sees is the one from the
+  **last check** (the probe when you ticked it, or the previous message), so a server that breaks
+  mid-session is reported from the following message on; and if Claude does have the server's
+  tools, it just uses them.
 - **You need a recent Claude Code CLI.** Older versions do not wait for MCP servers to finish
-  connecting in headless (`-p`) mode, so a ticked server is reported as `pending` and Claude never
-  gets its tools. Measured: 2.1.197 does this, 2.1.351 does not. If a ticked server only ever shows a
-  `pending` reason, update `claude`.
+  connecting in headless (`-p`) mode, so a ticked server is reported as "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)" (still
+  connecting) and Claude never
+  gets its tools. Measured: 2.1.197 does this, 2.1.351 does not. If a ticked server only ever shows that
+  reason, update `claude`.
 
 Your other MCP servers are still **not** loaded into the panel on their own — the panel keeps its
 `--strict-mcp-config` and `--setting-sources project` isolation, and the bridge hands the spawned

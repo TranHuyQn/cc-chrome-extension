@@ -552,10 +552,12 @@ tin nhắn kế tiếp; dòng hoạt động hiện chúng dưới dạng `serve
   đầu mỗi lượt. Server không dùng được hiện `⚠ <lý do>` trong popover MCP (rê chuột để xem cách sửa),
   và Claude được báo biết, nên **khi yêu cầu của bạn cần server đó, Claude sẽ nói rõ trong câu trả
   lời** — cần đăng nhập (chạy `/mcp` trong Claude Code ở terminal — panel không đăng nhập hộ được),
-  không khởi động được, hoặc không kết nối được. Yêu cầu không liên quan thì không nhắc gì.
+  không khởi động được, hoặc không kết nối được. Yêu cầu không liên quan thì không nhắc gì. Trạng thái Claude thấy là của **lần kiểm tra gần
+  nhất** (lúc bạn tick, hoặc ở tin nhắn trước), nên server hỏng giữa chừng sẽ được báo từ tin nhắn kế
+  tiếp; còn nếu Claude có tool của server đó thì cứ dùng bình thường.
 - **Cần Claude Code CLI bản mới.** Bản cũ không đợi MCP server kết nối xong ở chế độ headless (`-p`),
-  nên server đã tick báo `pending` và Claude không bao giờ có tool của nó. Đã đo: 2.1.197 bị như vậy,
-  2.1.351 thì không. Nếu server đã tick chỉ hiện lý do `pending`, hãy cập nhật `claude`.
+  nên server đã tick báo "chưa kết nối kịp (bản Claude Code đang dùng có thể đã cũ)" và Claude không bao giờ có tool của nó. Đã đo: 2.1.197 bị như vậy,
+  2.1.351 thì không. Nếu server đã tick chỉ hiện lý do đó, hãy cập nhật `claude`.
 
 Các MCP server khác của bạn vẫn **không** tự nạp vào panel — panel giữ nguyên cô lập
 `--strict-mcp-config` và `--setting-sources project`, bridge chỉ trao cho tiến trình `claude` con đúng

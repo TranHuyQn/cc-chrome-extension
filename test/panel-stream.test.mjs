@@ -472,6 +472,7 @@ sandbox.handle({
     { name: "atlassian", type: "http", supported: true, enabled: true, status: "connected" },
     { name: "nexlev", type: "http", supported: true, enabled: true, status: "needs-auth" },
     { name: "cold", type: "sse", supported: true, enabled: false, status: null },
+    { name: "stale", type: "sse", supported: true, enabled: false, status: "needs-auth" },
   ],
 });
 for (const fn of mcpBtn.listeners.click || []) fn({ target: mcpBtn });
@@ -481,6 +482,8 @@ check("the row's title holds the fix text",
   statusRows[1].title === "chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó", String(statusRows[1].title));
 check("a connected row shows no warning", !plainText(statusRows[0]).includes("⚠"), plainText(statusRows[0]));
 check("an unknown (null) status shows no warning", !plainText(statusRows[2]).includes("⚠"), plainText(statusRows[2]));
+check("an unticked server shows no warning even with a stale status",
+  !plainText(statusRows[3]).includes("⚠") && !statusRows[3].title, plainText(statusRows[3]));
 (docListeners.keydown || []).forEach((fn) => fn({ key: "Escape" }));
 
 logEl.childNodes = [];

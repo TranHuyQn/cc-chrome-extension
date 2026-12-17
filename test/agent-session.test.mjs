@@ -909,8 +909,8 @@ const initLine = {
   session.dispose();
 }
 
-const PARA_HEAD = "Các MCP server người dùng đã bật nhưng hiện không dùng được (bạn không có tool của chúng): ";
-const PARA_TAIL = ". Chỉ khi yêu cầu của người dùng cần đến một server trong số này, hãy nói rõ tên server, lý do và cách sửa: chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó. Đừng nhắc tới chúng khi không liên quan.";
+const PARA_HEAD = "Lần kiểm tra gần nhất cho thấy các MCP server người dùng đã bật sau đây không dùng được: ";
+const PARA_TAIL = ". Nếu yêu cầu của người dùng cần đến một server trong số này mà bạn không có tool của nó, hãy nói rõ tên server, lý do và cách sửa: chạy /mcp trong Claude Code ở terminal để đăng nhập hoặc kiểm tra server đó. Nếu bạn có tool của server đó thì cứ dùng bình thường. Đừng nhắc tới chúng khi không liên quan.";
 const sysPromptOf = (args) => args[args.indexOf("--append-system-prompt") + 1];
 const twoServers = () => ({ atlassian: { type: "http", url: "https://a" }, nexlev: { type: "http", url: "https://n" } });
 
@@ -919,9 +919,23 @@ const twoServers = () => ({ atlassian: { type: "http", url: "https://a" }, nexle
   const { session } = extraSession(twoServers, 3, { systemPrompt: "BASE", mcpStatusOf: (n) => statuses[n] ?? null });
   const sp = sysPromptOf(session.buildArgs());
   check("system prompt keeps the base text first", sp.startsWith("BASE"), sp);
+  check("the paragraph is joined with a single space", sp.startsWith("BASE " + PARA_HEAD), sp);
   check("system prompt names the needs-auth server with its reason and the fix",
     sp.includes(PARA_HEAD + "nexlev — cần đăng nhập" + PARA_TAIL), sp);
   check("a connected server is not in the paragraph", !sp.includes("atlassian"), sp);
+  session.dispose();
+}
+
+// cmd.exe ends the command line at the first LF even inside quotes, so on win32
+// (buildSpawn goes through a shell) a newline in --append-system-prompt silently
+// drops the rest of the argv, --resume/--session-id included.
+{
+  const { session } = extraSession(twoServers, 3, { systemPrompt: "BASE", mcpStatusOf: () => "needs-auth" });
+  const args = session.buildArgs();
+  check("the paragraph is really in argv for this check", sysPromptOf(args).includes("cần đăng nhập"));
+  check("no argv element contains a newline", args.every((a) => !/[\r\n]/.test(a)), JSON.stringify(args.filter((a) => /[\r\n]/.test(a))));
+  const win = buildSpawn("C:\\bin\\claude.cmd", args, "win32");
+  check("the win32 spawn line holds no newline", ![win.command, ...win.args].some((a) => /[\r\n]/.test(a)));
   session.dispose();
 }
 

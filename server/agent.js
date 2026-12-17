@@ -165,6 +165,29 @@ function mcpStatusReason(status) {
   return `không kết nối được (${status})`;
 }
 
+// Kills `child` AND anything it started. On Windows the child is cmd.exe
+// (buildSpawn goes through a shell), so the real program is a GRANDchild and
+// child.kill() would leave it running; taskkill /T is the tree kill, /F because
+// a console app ignores the polite request. Fire-and-forget: a failure (child
+// already gone) must not throw into the caller.
+export function killProcessTree(child, signal) {
+  if (!child) return;
+  if (process.platform === "win32" && child.pid) {
+    try {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.on("error", () => {});
+      killer.unref();
+    } catch {
+      child.kill(signal);
+    }
+    return;
+  }
+  child.kill(signal);
+}
+
 export class AgentSession {
   constructor({
     sessionId,
@@ -437,9 +460,13 @@ export class AgentSession {
       bad.push(`${name} — ${mcpStatusReason(normalizeMcpStatus(status))}`);
     }
     if (!bad.length) return "";
-    return `Các MCP server người dùng đã bật nhưng hiện không dùng được (bạn không có tool của chúng): ${bad.join("; ")}. ` +
-      `Chỉ khi yêu cầu của người dùng cần đến một server trong số này, hãy nói rõ tên server, lý do và cách sửa: ${MCP_FIX_TEXT}. ` +
-      "Đừng nhắc tới chúng khi không liên quan.";
+    // The status is from the last check (a probe, or the previous turn's init), so
+    // it can be one turn stale in either direction: the model is told to trust
+    // its own tool list over this paragraph.
+    return `Lần kiểm tra gần nhất cho thấy các MCP server người dùng đã bật sau đây không dùng được: ${bad.join("; ")}. ` +
+      "Nếu yêu cầu của người dùng cần đến một server trong số này mà bạn không có tool của nó, hãy nói rõ tên server, " +
+      `lý do và cách sửa: ${MCP_FIX_TEXT}. ` +
+      "Nếu bạn có tool của server đó thì cứ dùng bình thường. Đừng nhắc tới chúng khi không liên quan.";
   }
 
   buildArgs() {
@@ -484,7 +511,10 @@ export class AgentSession {
     const panelSettings = this.panelSettingsPath();
     if (panelSettings) args.push("--settings", panelSettings);
     if (this.model) args.push("--model", this.model);
-    const prompt = [this.systemPrompt, this.mcpStatusParagraph()].filter(Boolean).join("\n\n");
+    // A single space, never a newline: on Windows buildSpawn goes through
+    // cmd.exe, which ends the command line at the first LF even inside quotes and
+    // would drop the rest of the argv (--resume/--session-id included).
+    const prompt = [this.systemPrompt, this.mcpStatusParagraph()].filter(Boolean).join(" ");
     if (prompt) args.push("--append-system-prompt", prompt);
     if (this.started) args.push("--resume", this.sessionId);
     else args.push("--session-id", this.sessionId);
@@ -741,32 +771,9 @@ export class AgentSession {
     );
   }
 
-  // Kills the child AND anything it started. On Windows the child is cmd.exe
-  // (buildSpawn has to go through a shell so PATHEXT finds claude.cmd), so
-  // `claude` is a GRANDchild: child.kill() takes down the shell and leaves the
-  // CLI running, the turn never ends, and the panel's stop button does nothing.
-  // CI caught exactly that — "not busy after stop" failed on windows-latest and
-  // passed everywhere else. taskkill /T is the tree kill; /F because a console
-  // app ignores the polite request.
+  // See killProcessTree for why this is not just child.kill().
   killChild(signal) {
-    if (!this.child) return;
-    if (process.platform === "win32" && this.child.pid) {
-      // Fire-and-forget: the `close` handler is what actually finishes the
-      // turn, and a failure here (child already gone) must not throw into the
-      // caller. detached+unref so this helper cannot outlive the server.
-      try {
-        const killer = spawn("taskkill", ["/pid", String(this.child.pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.on("error", () => {});
-        killer.unref();
-      } catch {
-        this.child.kill(signal);
-      }
-      return;
-    }
-    this.child.kill(signal);
+    killProcessTree(this.child, signal);
   }
 
   stop() {

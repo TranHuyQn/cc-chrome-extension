@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { TokenStore } from "./tokens.js";
-import { AgentSession, claudeBinFromEnv, buildSpawn } from "./agent.js";
+import { AgentSession, claudeBinFromEnv, buildSpawn, killProcessTree } from "./agent.js";
 import { PanelMcpStore, parseMcpGetStatus } from "./panel-mcp.js";
 import { isLoopbackHost, isLoopbackAddress, forwardedHeadersIn } from "./loopback.js";
 import { compareVersions, isValidTag, releaseUrls, parseChecksumFile, sha256File, reshapeToCheckout, isCacheFresh, buildRunnerSpawn, updateTaskName, LATEST_RELEASE_API } from "./updater.js";
@@ -1061,6 +1061,7 @@ async function mainHttp() {
     // The name goes into argv: refuse anything the CLI could read as a flag.
     if (typeof name !== "string" || name.startsWith("-") || mcpProbing.has(name)) return;
     mcpProbing.add(name);
+    const versionAtStart = mcpStore.statusVersion(name);
     let out = "";
     let done = false;
     let timer = null;
@@ -1070,13 +1071,15 @@ async function mainHttp() {
       clearTimeout(timer);
       mcpProbing.delete(name);
       // A timeout, a spawn error or output we do not recognise is no information.
-      if (status) broadcastIfStatusChanged(mcpStore.setStatus(name, status));
+      // Also dropped when something else (a turn's init) reported this name while
+      // the probe was running: that reading is newer than ours.
+      if (status && mcpStore.statusVersion(name) === versionAtStart) broadcastIfStatusChanged(mcpStore.setStatus(name, status));
     };
     try {
       mkdirSync(PANEL_CWD, { recursive: true });
       const { command, args, options } = buildSpawn(claudeBinFromEnv(), ["mcp", "get", name]);
       const child = spawn(command, args, { ...options, cwd: PANEL_CWD, stdio: ["ignore", "pipe", "ignore"] });
-      timer = setTimeout(() => { child.kill(); finish(null); }, MCP_PROBE_TIMEOUT_MS);
+      timer = setTimeout(() => { killProcessTree(child); finish(null); }, MCP_PROBE_TIMEOUT_MS);
       timer.unref();
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk) => { if (out.length < 65536) out += chunk; });

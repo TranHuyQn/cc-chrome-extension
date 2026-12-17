@@ -636,7 +636,21 @@ attached them.
   `status`). Each turn `buildArgs()` appends one Vietnamese paragraph to
   `--append-system-prompt` listing the turn's enabled servers whose status is
   known and not `connected`, with reason and fix, telling the model to mention
-  them **only** when the request needs them. Both names and statuses are
+  them **only** when the request needs one it has no tool for, and to use the
+  server normally if it does have its tools. **The status is one turn behind by
+  construction** — the paragraph is built before this turn's `init` exists — so
+  a server that broke mid-session is reported from the next message, and one
+  signed into since the last check is still described as unusable until then;
+  hence the wording "the latest check shows" and the "trust your tool list"
+  clause. A probe that began before a turn's `init` and ends after it must not
+  overwrite the newer reading: `setStatus` bumps a per-name `statusVersion`, and
+  a probe drops its answer if that moved since it started. The paragraph is
+  joined to the base prompt with a **space, never a newline** — on win32
+  `buildSpawn` goes through cmd.exe, which ends the command line at the first LF
+  even inside quotes and would silently drop `--resume`/`--session-id`. The
+  popover shows `⚠` only on ticked rows (nobody re-checks an unticked server, so
+  its status goes stale). A probe timeout kills the process tree
+  (`killProcessTree`, the same helper as `AgentSession`). Both names and statuses are
   restricted to plain tokens before they get there, since the paragraph is a
   system prompt. A probe that times out or prints something unrecognised changes
   nothing. CLI 2.1.197 leaves servers `pending` in `-p` mode and the model then

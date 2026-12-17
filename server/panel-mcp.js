@@ -88,6 +88,15 @@ export class PanelMcpStore {
     // name -> last known connection status. Memory only: it is a fact about the
     // moment (a login can expire or be completed in a terminal), not a choice.
     this.statuses = new Map();
+    // name -> how many times setStatus ran for it. A slow probe records this when
+    // it starts and drops its answer if it moved, so an older reading can never
+    // overwrite a newer one (e.g. a turn's init that landed in between).
+    this.statusVersions = new Map();
+  }
+
+  /** How many times setStatus has been called for `name` (0 = never). */
+  statusVersion(name) {
+    return this.statusVersions.get(name) ?? 0;
   }
 
   /** Last known status of `name`, or null. */
@@ -97,6 +106,7 @@ export class PanelMcpStore {
 
   /** Record a status (null clears). Returns true when the stored value changed. */
   setStatus(name, status) {
+    this.statusVersions.set(name, this.statusVersion(name) + 1);
     const next = status === null || status === undefined ? null : normalizeMcpStatus(status);
     const prev = this.statusOf(name);
     if (prev === next) return false;

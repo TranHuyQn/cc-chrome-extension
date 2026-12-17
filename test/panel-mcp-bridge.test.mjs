@@ -60,6 +60,9 @@ mkdirSync(shimDir, { recursive: true });
 const argvLog = join(workdir, "argv.json");
 const configLog = join(workdir, "config.json");
 const probeLog = join(workdir, "probes.log");
+// When this file exists, every turn of the shim opens with a system/init line
+// carrying its content as `mcp_servers` (what the real CLI reports).
+const initFile = join(workdir, "init-servers.json");
 const wrapper = join(shimDir, "recorder.mjs");
 writeFileSync(wrapper, `
 import { writeFileSync, readFileSync, appendFileSync } from "node:fs";
@@ -77,6 +80,7 @@ if (argv[0] === "mcp" && argv[1] === "get") {
   process.exit(0);
 }
 writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(argv));
+try { process.stdout.write(JSON.stringify({ type: "system", subtype: "init", mcp_servers: JSON.parse(readFileSync(${JSON.stringify(initFile)}, "utf8")) }) + "\\n"); } catch { /* no init requested */ }
 const i = argv.indexOf("--mcp-config");
 if (i !== -1) writeFileSync(${JSON.stringify(configLog)}, readFileSync(argv[i + 1], "utf8"));
 await import(${JSON.stringify(pathToFileUrl(join(root, "test", "fake-claude-mcp.mjs")))});
@@ -266,6 +270,26 @@ try {
   check("...and not the connected github", !sysN.includes("github —"), sysN);
   check("...and the mcp get probe never overwrote the turn's argv record", argvN.includes("--append-system-prompt") && argvN[0] !== "mcp", JSON.stringify(argvN.slice(0, 3)));
   check("no mcp_status frame reaches the panel", !panelA.frames.some((f) => f.type === "mcp_status"));
+  panelA.send({ type: "mcp_set", enabled: ["github"] });
+  await sleep(200);
+
+  // A probe that starts before a turn's init and finishes after it must not
+  // overwrite the newer answer. nexlev's probe takes 800 ms and says needs-auth;
+  // the turn's init (sent meanwhile) says connected, and that has to be the end state.
+  writeFileSync(initFile, JSON.stringify([{ name: "chrome", status: "connected" }, { name: "github", status: "connected" }, { name: "nexlev", status: "connected" }]));
+  const markR = panelA.frames.length;
+  panelA.send({ type: "mcp_set", enabled: ["github", "nexlev"] });
+  panelA.send({ type: "prompt", text: "một lượt khi probe đang chạy" });
+  const endR = await panelA.waitFor((f) => f.type === "turn_end", 20000, markR);
+  check("race: the turn ends ok", endR?.ok === true, JSON.stringify(endR));
+  const initSeen = await panelA.waitFor((f) => f.type === "mcp_servers" && statusOf(f, "nexlev") === "connected", 4000, markR);
+  check("race: the turn's init set nexlev connected", !!initSeen, JSON.stringify(panelA.frames.slice(markR).filter((f) => f.type === "mcp_servers").map((f) => statusOf(f, "nexlev"))));
+  await sleep(1500); // the slow probe has finished by now
+  const markL = panelA.frames.length;
+  panelA.send({ type: "mcp_list" });
+  const afterRace = await panelA.waitFor((f) => f.type === "mcp_servers", 4000, markL);
+  check("race: the late probe did not overwrite init's status", statusOf(afterRace, "nexlev") === "connected", String(statusOf(afterRace, "nexlev")));
+  rmSync(initFile, { force: true });
   panelA.send({ type: "mcp_set", enabled: ["github"] });
   await sleep(200);
 

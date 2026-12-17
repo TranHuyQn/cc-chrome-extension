@@ -445,7 +445,8 @@ function paintMcpMenu() {
     type.className = "mcp-type";
     type.textContent = server.supported ? server.type || "" : [server.type, "chưa hỗ trợ"].filter(Boolean).join(" · ");
     row.append(box, name, type);
-    const reason = ccLabels.mcpStatusReason(server.status);
+    // Only for a ticked server: nobody re-checks an unticked one, so its status goes stale.
+    const reason = server.enabled ? ccLabels.mcpStatusReason(server.status) : "";
     if (reason) {
       const warn = document.createElement("span");
       warn.className = "mcp-warn";
