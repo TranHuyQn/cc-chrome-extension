@@ -28,7 +28,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { TokenStore } from "./tokens.js";
 import { AgentSession, claudeBinFromEnv } from "./agent.js";
-import { PanelMcpStore } from "./panel-mcp.js";
+import { PanelMcpStore, readClaudeMcpServers } from "./panel-mcp.js";
 import { isLoopbackHost, isLoopbackAddress, forwardedHeadersIn } from "./loopback.js";
 import { compareVersions, isValidTag, releaseUrls, parseChecksumFile, sha256File, reshapeToCheckout, isCacheFresh, buildRunnerSpawn, updateTaskName, LATEST_RELEASE_API } from "./updater.js";
 
@@ -940,8 +940,9 @@ async function mainHttp() {
   // The user's own MCP servers (from ~/.claude.json) the panel may enable. The
   // store never hands secrets to the socket: list() is names/types/flags only,
   // enabledConfigs() goes straight into the 0600 --mcp-config file in agent.js.
+  const MCP_CLAUDE_JSON = join(homedir(), ".claude.json");
   const mcpStore = new PanelMcpStore({
-    claudeJsonPath: join(homedir(), ".claude.json"),
+    claudeJsonPath: MCP_CLAUDE_JSON,
     enabledPath: join(PANEL_CWD, "panel-mcp.json"),
     bridgePort: PORT,
     log,
@@ -965,8 +966,9 @@ async function mainHttp() {
   // race structurally impossible rather than merely untested.
   let updateInFlight = false;
   let updateInFlightTimer = null;
-  // Everything under here is derived from the design's tool-set decision: the
-  // agent gets the chrome MCP tools and nothing else.
+  // Everything under here is derived from the design's tool-set decision. This
+  // is the BASE allowlist (the chrome MCP tools); the MCP servers the user
+  // enabled for the panel are appended per turn by AgentSession.
   const PANEL_ALLOWED_TOOLS = process.env.CC_CHROME_PANEL_TOOLS || "mcp__chrome";
   const PANEL_SYSTEM_PROMPT =
     "Bạn là trợ lý duyệt web chạy trong khung chat bên cạnh trình duyệt Chrome của người dùng. " +
@@ -1203,6 +1205,11 @@ async function mainHttp() {
     if (msg.type === "mcp_set") {
       if (!Array.isArray(msg.enabled) || !msg.enabled.every((n) => typeof n === "string")) {
         throw new Error("mcp_set cần 'enabled' là mảng tên server.");
+      }
+      // An unreadable claude.json (mid-write, broken) says nothing about which
+      // servers exist: refuse rather than broadcast an empty list to every panel.
+      if (readClaudeMcpServers(MCP_CLAUDE_JSON) === null) {
+        throw new Error("Không đọc được ~/.claude.json — thử lại sau.");
       }
       broadcastMcpServers(mcpStore.setEnabled(msg.enabled));
       return;

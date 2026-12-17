@@ -213,6 +213,26 @@ try {
   const goneB = await panelB.waitFor(hasNoGithub, 8000, m2B);
   check("panel A is told github was removed", !!goneA, JSON.stringify(panelA.frames.slice(m2A)));
   check("panel B is told github was removed", !!goneB, JSON.stringify(panelB.frames.slice(m2B)));
+  check("saved list is pruned to {enabled:[]} once github is gone",
+    readFileSync(enabledFile, "utf8") === JSON.stringify({ enabled: [] }), readFileSync(enabledFile, "utf8"));
+
+  // mcp_set while claude.json is unreadable: error to the asker only, nothing
+  // broadcast, nothing written.
+  writeClaudeJson({ github: { type: "http", url: SECRET_URL }, local: { type: "stdio", command: "echo" } });
+  await sleep(1200); // let the watcher settle on the restored fixture
+  const savedBefore = readFileSync(enabledFile, "utf8");
+  writeFileSync(claudeJson, "{ broken");
+  const m3A = panelA.frames.length;
+  const m3B = panelB.frames.length;
+  panelA.send({ type: "mcp_set", enabled: ["github"] });
+  const errA = await panelA.waitFor((f) => f.type === "error", 4000, m3A);
+  check("mcp_set on an unreadable claude.json gets an error frame",
+    errA?.message === "Không đọc được ~/.claude.json — thử lại sau.", JSON.stringify(errA));
+  await sleep(300);
+  check("...and nothing is broadcast to the other panel",
+    !panelB.frames.slice(m3B).some((f) => f.type === "mcp_servers"), JSON.stringify(panelB.frames.slice(m3B)));
+  check("...and the saved file is unchanged", readFileSync(enabledFile, "utf8") === savedBefore);
+  writeClaudeJson({ local: { type: "stdio", command: "echo", args: ["hi"] } });
 } finally {
   cleanup();
 }
